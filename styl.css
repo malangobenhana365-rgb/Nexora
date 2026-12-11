@@ -145,6 +145,19 @@ h1, h2, h3 { font-family: Manrope, sans-serif; }
 .saved-ticket { width: 100%; margin: 20px 0 3px; padding: 15px; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; border: 1px solid #d8e7dc; border-radius: 11px; background: #f7fbf8; color: var(--green); text-align: left; }
 .saved-ticket span { color: var(--muted); font-size: 10px; }
 .saved-ticket strong { font-size: 12px; }
+.tracked-tickets { display: grid; gap: 9px; margin: 20px 0 12px; }
+.tracked-ticket { width: 100%; padding: 12px; display: flex; align-items: center; gap: 11px; border: 1px solid var(--line); border-radius: 10px; background: white; color: var(--ink); text-align: left; }
+.tracked-ticket:hover { border-color: #b5cbbb; background: #f9fbf9; }
+.tracked-ticket-number { flex: 0 0 48px; color: var(--green); font: 700 17px Manrope, sans-serif; }
+.tracked-ticket-info { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.tracked-ticket-info strong { overflow: hidden; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.tracked-ticket-info small { overflow: hidden; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.tracked-ticket > b { color: #8d9992; font-weight: 400; }
+.tracked-ticket-error { cursor: default; }
+.voice-settings { margin: 0 0 15px; padding: 12px 15px; display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 11px; background: white; }
+.voice-settings label { font-size: 11px; font-weight: 700; }
+.voice-settings select { min-width: 140px; padding: 8px 10px; border: 1px solid #dfe5e1; border-radius: 8px; background: white; color: var(--ink); font-size: 11px; }
+.voice-settings small { margin-left: auto; color: var(--muted); font-size: 9px; }
 
 .dashboard-header { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 14px 3px 25px; }
 .dashboard-header h1 { font-size: 29px; }
@@ -264,6 +277,8 @@ footer span { padding: 0 5px; color: #b8c2bb; }
   .day-toolbar .header-actions .button { flex: 1; }
   .dashboard-grid, .dashboard-grid-start { grid-template-columns: 1fr; }
   .kiosk-screen { min-height: 75vh; padding: 30px 20px; }
+  .voice-settings { align-items: flex-start; flex-direction: column; gap: 7px; }
+  .voice-settings small { margin: 0; }
 }
 
 @media (max-width: 480px) {

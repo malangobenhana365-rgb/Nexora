@@ -17,7 +17,8 @@ Ouvrir ensuite `http://localhost:3000`. Les données sont conservées dans `data
 - Création, pause, reprise et clôture d’une journée avec une limite facultative d’inscriptions.
 - Inscriptions synchronisées par QR code ou depuis un appareil d’accueil, numérotation commune et suivi du ticket.
 - Code de connexion propre à chaque journée pour les bornes, session réutilisable jusqu’à la clôture et maintien d’écran sur les navigateurs compatibles.
-- Appel vocal, notifications de suivi selon les permissions du navigateur, passage au visiteur suivant, annulation et rappel ultérieur.
+- Suivi de plusieurs tickets enregistrés sur un appareil, avec numéro appelé, position, identité et état actualisés.
+- Appel vocal en français, lingala ou swahili avec sélection d’une voix disponible; notifications de suivi selon les permissions et l’activité du navigateur.
 - Clôture avec annulation ou report des visiteurs restants; report prioritaire à la prochaine journée sans comptabilisation comme nouvelle inscription.
 - Journal des actions, statistiques et consultation/ impression PDF via le navigateur des journées clôturées en lecture seule.
 

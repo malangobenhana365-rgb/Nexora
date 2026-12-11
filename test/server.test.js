@@ -46,7 +46,10 @@ test("the browser application and local assets are served by the same server", a
 
   const script = await fetch(`${baseUrl}/app.js`);
   assert.equal(script.status, 200);
-  assert.match(await script.text(), /join-queue/);
+  const appScript = await script.text();
+  assert.match(appScript, /join-queue/);
+  assert.match(appScript, /nexora_ticket_ids/);
+  assert.match(appScript, /ln-CD/);
 
   const stylesheet = await fetch(`${baseUrl}/styl.css`);
   assert.equal(stylesheet.status, 200);
@@ -60,6 +63,7 @@ test("central queue lifecycle is persistent, private, and numbered across visito
   assert.equal(created.response.status, 201);
   const queueId = created.body.queue.id;
   cookie = created.response.headers.get("set-cookie").split(";")[0];
+  assert.equal(created.body.queue.voiceLanguage, "fr-FR");
 
   const unauthenticated = await request(`/api/queues/${queueId}`, { headers: { cookie: "" } });
   assert.equal(unauthenticated.response.status, 401);
@@ -74,6 +78,19 @@ test("central queue lifecycle is persistent, private, and numbered across visito
     }),
   });
   assert.equal(day.response.status, 201);
+
+  const unsupportedVoice = await request(`/api/queues/${queueId}/settings`, {
+    method: "PATCH",
+    body: JSON.stringify({ voiceLanguage: "en-GB" }),
+  });
+  assert.equal(unsupportedVoice.response.status, 400);
+
+  const voiceSetting = await request(`/api/queues/${queueId}/settings`, {
+    method: "PATCH",
+    body: JSON.stringify({ voiceLanguage: "sw-CD" }),
+  });
+  assert.equal(voiceSetting.body.voiceLanguage, "sw-CD");
+  assert.ok(voiceSetting.body.days[0].events.some((event) => event.action === "voice_language_changed"));
 
   const deviceCode = await request(`/api/queues/${queueId}/device-code`, {
     method: "POST",
@@ -128,7 +145,7 @@ test("central queue lifecycle is persistent, private, and numbered across visito
   assert.equal(called.body.days[0].tickets[0].status, "waiting");
   const calledTracking = await request(`/api/tickets/${first.body.id}`);
   assert.equal(calledTracking.body.status, "called");
-  assert.equal(calledTracking.body.currentNumber, 1);
+  assert.equal(calledTracking.body.currentNumber, Number(first.body.number));
   assert.equal(calledTracking.body.total, 2);
   assert.ok(called.body.days[0].events.some((event) => event.action === "visitor_called"));
 
@@ -150,6 +167,27 @@ test("central queue lifecycle is persistent, private, and numbered across visito
     body: JSON.stringify({ resume: true }),
   });
   assert.equal(resumed.body.state, "active");
+
+  const deferred = await request(`/api/queues/${queueId}/tickets/${second.body.id}/action`, {
+    method: "POST",
+    body: JSON.stringify({ action: "defer" }),
+  });
+  assert.equal((await request(`/api/tickets/${second.body.id}`)).body.status, "deferred");
+  const recalled = await request(`/api/queues/${queueId}/tickets/${second.body.id}/action`, {
+    method: "POST",
+    body: JSON.stringify({ action: "recall" }),
+  });
+  assert.equal(recalled.body.currentNumber, Number(second.body.number));
+  assert.equal((await request(`/api/tickets/${second.body.id}`)).body.status, "called");
+  assert.ok(deferred.body.days[0].events.some((event) => event.action === "visitor_deferred"));
+
+  await request(`/api/queues/${queueId}/tickets/${first.body.id}/action`, {
+    method: "POST",
+    body: JSON.stringify({ action: "call" }),
+  });
+  assert.equal((await request(`/api/tickets/${first.body.id}`)).body.status, "called");
+  assert.equal((await request(`/api/tickets/${second.body.id}`)).body.status, "waiting");
+  assert.equal((await request(`/api/tickets/${second.body.id}`)).body.currentNumber, Number(first.body.number));
 
   const served = await request(`/api/queues/${queueId}/tickets/${first.body.id}/action`, {
     method: "POST",
@@ -226,4 +264,11 @@ test("central queue lifecycle is persistent, private, and numbered across visito
     body: JSON.stringify({ remainingAction: "cancel" }),
   });
   assert.equal(finishedDay.body.cancelled, 2);
+
+  const archivedEventCount = finishedDay.body.days[0].events.length;
+  const postArchiveSetting = await request(`/api/queues/${queueId}/settings`, {
+    method: "PATCH",
+    body: JSON.stringify({ voiceLanguage: "ln-CD" }),
+  });
+  assert.equal(postArchiveSetting.body.days[0].events.length, archivedEventCount);
 });
