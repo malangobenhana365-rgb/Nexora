@@ -242,7 +242,7 @@ function kioskScreen(session, ticket = null) {
           ? '<div class="notice notice-warm">Les inscriptions sont fermées pour cette journée.</div>'
         : ticket
         ? `<div class="kiosk-receipt"><span>VOTRE NUMÉRO</span><strong>${escapeHtml(ticket.number)}</strong><small>${escapeHtml(ticket.name)}</small></div><p class="muted">Votre numéro a été transmis au service.</p><button class="button button-dark full-width" data-action="kiosk-next">Prendre un autre numéro</button>`
-        : `<p class="muted">Le prochain numéro disponible est</p><div class="kiosk-next-number">${escapeHtml(session.nextNumber)}</div><form data-form="kiosk-visitor" class="form-stack"><label>Votre nom complet<input name="name" required minlength="2" maxlength="120" autocomplete="name" placeholder="Nom et prénom"></label><div class="kiosk-form-actions"><button class="button button-outline" type="button" data-action="speak-name">🎙 Dire mon nom</button><button class="button button-dark" type="submit">Prendre mon numéro <span>→</span></button></div></form><p class="form-note">Votre nom et votre numéro seront transmis au professionnel.</p>`}
+        : `<p class="muted">Le prochain numéro disponible est</p><div class="kiosk-next-number" id="kiosk-next-number">${escapeHtml(session.nextNumber)}</div><form data-form="kiosk-visitor" class="form-stack"><label>Votre nom complet<input name="name" required minlength="2" maxlength="120" autocomplete="name" placeholder="Nom et prénom"></label><div class="kiosk-form-actions"><button class="button button-outline" type="button" data-action="speak-name">🎙 Dire mon nom</button><button class="button button-dark" type="submit">Prendre mon numéro <span>→</span></button></div></form><p class="form-note">Votre nom et votre numéro seront transmis au professionnel.</p>`}
     </section>
   `;
 }
@@ -268,7 +268,15 @@ async function refreshKiosk(ticket = null) {
   try {
     const session = await api(`/api/device-sessions/${encodeURIComponent(state.deviceToken)}`);
     state.deviceQueueId = session.queueId;
-    if (state.screen === "kiosk" || state.screen === "kiosk-active") kioskScreen(session, ticket);
+    if (state.screen === "kiosk" || state.screen === "kiosk-active") {
+      const visitorForm = document.querySelector('form[data-form="kiosk-visitor"]');
+      const nextNumber = document.querySelector("#kiosk-next-number");
+      if (!ticket && visitorForm && nextNumber && session.state === "active" && session.registrationOpen) {
+        nextNumber.textContent = session.nextNumber;
+      } else {
+        kioskScreen(session, ticket);
+      }
+    }
     if (!ticket && !state.wakeLock) await requestWakeLock();
   } catch (error) {
     if (error.status === 410) {
@@ -293,6 +301,11 @@ async function connectKiosk(code) {
   state.deviceToken = result.token;
   localStorage.setItem("nexora_device_token", result.token);
   await refreshKiosk();
+  startKioskPolling();
+}
+
+function startKioskPolling() {
+  clearInterval(state.refreshTimer);
   state.refreshTimer = setInterval(() => refreshKiosk(), 5000);
 }
 
@@ -762,8 +775,11 @@ document.addEventListener("click", async (event) => {
     else if (action === "kiosk") kioskForm();
     else if (action === "resume-kiosk") {
       await refreshKiosk();
-      if (state.screen === "kiosk-active") state.refreshTimer = setInterval(() => refreshKiosk(), 5000);
-    } else if (action === "kiosk-next") refreshKiosk();
+      if (state.screen === "kiosk-active") startKioskPolling();
+    } else if (action === "kiosk-next") {
+      await refreshKiosk();
+      if (state.screen === "kiosk-active") startKioskPolling();
+    }
     else if (action === "speak-name") {
       const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       if (!Recognition) {
@@ -901,6 +917,7 @@ document.addEventListener("submit", async (event) => {
         headers: { authorization: `Bearer ${state.deviceToken}` },
         body: JSON.stringify({ name: String(values.name).trim(), source: "kiosk" }),
       });
+      clearInterval(state.refreshTimer);
       state.refreshTimer = null;
       const session = await api(`/api/device-sessions/${encodeURIComponent(state.deviceToken)}`);
       kioskScreen(session, result);
