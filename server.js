@@ -105,6 +105,7 @@ function nextTicketNumber(day) {
 function queueSummary(queue) {
   const day = activeDay(queue) || queue.days[0] || null;
   const tickets = day?.tickets || [];
+  const currentTicket = tickets.find((ticket) => ticket.id === day?.currentTicketId);
   return {
     id: queue.id,
     name: queue.name,
@@ -120,7 +121,7 @@ function queueSummary(queue) {
     deferred: tickets.filter((ticket) => ticket.status === "deferred").length,
     transferred: tickets.filter((ticket) => ticket.status === "transferred").length,
     carriedOver: tickets.filter((ticket) => ticket.source === "carryover").length,
-    currentNumber: tickets.find((ticket) => ticket.id === day?.currentTicketId)?.number || null,
+    currentNumber: currentTicket?.currentlyCalled ? currentTicket.number : null,
     pendingTransfers: queue.pendingTransfers?.length || 0,
     limit: day?.limit ?? null,
     registrationOpen: Boolean(
@@ -173,6 +174,7 @@ function ticketForAction(day, ticketId) {
 function recalculateCurrent(day) {
   const existing = day.tickets.find((ticket) => ticket.id === day.currentTicketId);
   if (existing?.status === "waiting") return;
+  if (existing) existing.currentlyCalled = false;
   day.currentTicketId = day.tickets.find((ticket) => ticket.status === "waiting")?.id || null;
 }
 
@@ -206,6 +208,7 @@ function createServer() {
           id: crypto.randomUUID(),
           name,
           location,
+          voiceLanguage: "fr-FR",
           passwordHash: hashPassword(password),
           days: [],
         };
@@ -285,6 +288,22 @@ function createServer() {
         return json(response, 200, ownerQueue(queue));
       }
 
+      const settingsRoute = pathname.match(/^\/api\/queues\/([^/]+)\/settings$/);
+      if (request.method === "PATCH" && settingsRoute) {
+        const body = await readBody(request);
+        const store = readStore();
+        const queue = findQueue(store, settingsRoute[1]);
+        getSession(request, queue.id);
+        if (!["fr-FR", "ln-CD", "sw-CD"].includes(body.voiceLanguage)) {
+          throw new HttpError(400, "Choisissez une langue prise en charge pour les annonces.");
+        }
+        queue.voiceLanguage = body.voiceLanguage;
+        const day = activeDay(queue);
+        if (day) addEvent(day, "voice_language_changed", { voiceLanguage: body.voiceLanguage });
+        writeStore(store);
+        return json(response, 200, ownerQueue(queue));
+      }
+
       const qrMatch = pathname.match(/^\/api\/queues\/([^/]+)\/qr$/);
       if (request.method === "GET" && qrMatch) {
         const queue = findQueue(readStore(), qrMatch[1]);
@@ -306,6 +325,7 @@ function createServer() {
             if (!ticket) continue;
             const waitingTickets = day.tickets.filter((item) => item.status === "waiting");
             const currentIndex = waitingTickets.findIndex((item) => item.id === day.currentTicketId);
+            const currentTicket = waitingTickets.find((item) => item.id === day.currentTicketId);
             const ticketIndex = waitingTickets.findIndex((item) => item.id === ticket.id);
             const statusMessages = {
               waiting: "Vous êtes dans la file d’attente.",
@@ -319,11 +339,11 @@ function createServer() {
               queueName: queue.name,
               number: String(ticket.number).padStart(3, "0"),
               name: ticket.name,
-              status: ticket.status === "waiting" && ticket.id === day.currentTicketId && ticket.calledAt ? "called" : ticket.status,
+              status: ticket.status === "waiting" && ticket.id === day.currentTicketId && ticket.currentlyCalled ? "called" : ticket.status,
               ahead: ticket.status === "waiting" && ticketIndex >= 0
                 ? Math.max(0, ticketIndex - Math.max(currentIndex, 0))
                 : 0,
-              currentNumber: waitingTickets.find((item) => item.id === day.currentTicketId)?.number || null,
+              currentNumber: currentTicket?.currentlyCalled ? currentTicket.number : null,
               total: visitorCount(day),
               calledAt: ticket.calledAt,
               updatedAt: ticket.updatedAt || ticket.registeredAt,
@@ -444,31 +464,40 @@ function createServer() {
         if (!day) throw new HttpError(409, "Aucune journée active.");
         const ticket = ticketForAction(day, actionRoute[2]);
         if (body.action === "call" && ticket.status === "waiting") {
+          const previousCurrent = day.tickets.find((item) => item.id === day.currentTicketId);
+          if (previousCurrent && previousCurrent.id !== ticket.id) previousCurrent.currentlyCalled = false;
           ticket.calledAt = new Date().toISOString();
           ticket.updatedAt = ticket.calledAt;
+          ticket.currentlyCalled = true;
           day.currentTicketId = ticket.id;
           addEvent(day, "visitor_called", { ticketId: ticket.id, number: ticket.number });
         } else if (body.action === "served" && ticket.status === "waiting") {
           ticket.status = "served";
+          ticket.currentlyCalled = false;
           ticket.completedAt = new Date().toISOString();
           ticket.updatedAt = ticket.completedAt;
           addEvent(day, "visitor_served", { ticketId: ticket.id, number: ticket.number });
           recalculateCurrent(day);
         } else if (body.action === "cancel" && ticket.status === "waiting") {
           ticket.status = "cancelled";
+          ticket.currentlyCalled = false;
           ticket.completedAt = new Date().toISOString();
           ticket.updatedAt = ticket.completedAt;
           addEvent(day, "visitor_cancelled", { ticketId: ticket.id, number: ticket.number });
           recalculateCurrent(day);
         } else if (body.action === "defer" && ticket.status === "waiting") {
           ticket.status = "deferred";
+          ticket.currentlyCalled = false;
           ticket.updatedAt = new Date().toISOString();
           addEvent(day, "visitor_deferred", { ticketId: ticket.id, number: ticket.number });
           recalculateCurrent(day);
         } else if (body.action === "recall" && ticket.status === "deferred") {
+          const previousCurrent = day.tickets.find((item) => item.id === day.currentTicketId);
+          if (previousCurrent && previousCurrent.id !== ticket.id) previousCurrent.currentlyCalled = false;
           ticket.status = "waiting";
           ticket.updatedAt = new Date().toISOString();
           ticket.calledAt = new Date().toISOString();
+          ticket.currentlyCalled = true;
           addEvent(day, "visitor_recalled", { ticketId: ticket.id, number: ticket.number });
           recalculateCurrent(day);
         } else {

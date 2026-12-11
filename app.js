@@ -15,6 +15,8 @@ const state = {
   wakeLock: null,
   lastTicketNotice: null,
   lastServiceState: null,
+  trackedTickets: [],
+  trackedStates: new Map(),
 };
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -28,6 +30,22 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
 const fullName = (identity) => [identity?.firstName, identity?.postName, identity?.lastName]
   .filter(Boolean)
   .join(" ");
+
+function getTrackedTicketIds() {
+  const saved = JSON.parse(localStorage.getItem("nexora_ticket_ids") || "[]");
+  const legacy = localStorage.getItem("nexora_ticket_id");
+  return [...new Set([...(Array.isArray(saved) ? saved : []), ...(legacy ? [legacy] : [])])]
+    .filter((id) => typeof id === "string" && id.length > 0)
+    .slice(-20);
+}
+
+function rememberTicket(ticketId, replaceId) {
+  const ids = getTrackedTicketIds().filter((id) => id !== ticketId && id !== replaceId);
+  ids.push(ticketId);
+  const latest = ids.slice(-20);
+  localStorage.setItem("nexora_ticket_ids", JSON.stringify(latest));
+  localStorage.setItem("nexora_ticket_id", ticketId);
+}
 
 function notify(message) {
   toast.textContent = message;
@@ -112,6 +130,7 @@ function home() {
   const ticketId = params.get("ticket");
   if (ticketId) {
     history.replaceState({}, "", "/");
+    rememberTicket(ticketId);
     showTicket(ticketId);
   } else if (queueId) {
     history.replaceState({}, "", "/");
@@ -328,7 +347,7 @@ async function joinQueue() {
       body: JSON.stringify({ name, source: state.source }),
     });
     state.ticketId = ticket.id;
-    localStorage.setItem("nexora_ticket_id", ticket.id);
+    rememberTicket(ticket.id);
     showTicket(ticket.id);
   } catch (error) {
     notify(error.message);
@@ -338,11 +357,11 @@ async function joinQueue() {
 
 async function showTicket(ticketId) {
   state.ticketId = ticketId;
+  rememberTicket(ticketId);
   state.lastTicketNotice = null;
   state.lastServiceState = null;
   render("ticket", `<section class="panel narrow-panel"><p class="eyebrow">VOTRE TICKET</p><h1>Chargement de votre suivi…</h1></section>`);
-  await refreshTicket();
-  state.refreshTimer = setInterval(refreshTicket, 5000);
+  if ((await refreshTicket()) !== false) state.refreshTimer = setInterval(refreshTicket, 5000);
 }
 
 async function refreshTicket() {
@@ -350,8 +369,9 @@ async function refreshTicket() {
   try {
     const ticket = await api(`/api/tickets/${encodeURIComponent(state.ticketId)}`);
     if (ticket.successorId) {
+      const previousTicketId = state.ticketId;
       state.ticketId = ticket.successorId;
-      localStorage.setItem("nexora_ticket_id", ticket.successorId);
+      rememberTicket(ticket.successorId, previousTicketId);
       return refreshTicket();
     }
     const statusClass = ["waiting", "called"].includes(ticket.status) ? "ticket-waiting" : "ticket-finished";
@@ -388,24 +408,81 @@ async function refreshTicket() {
         <p class="form-note">Gardez cette page ouverte ou enregistrez le lien pour retrouver votre suivi.</p>
       </section>
     `;
+    return true;
   } catch (error) {
-    notify(error.message);
+    if (error.status === 404) {
+      app.innerHTML = `<section class="panel narrow-panel"><p class="eyebrow">SUIVI INDISPONIBLE</p><h1>Nous n’avons pas trouvé ce ticket.</h1><p class="muted">${escapeHtml(error.message)}</p><button class="button button-outline full-width" data-action="track">Retour au suivi</button></section>`;
+      return false;
+    }
+    app.innerHTML = `<section class="panel narrow-panel"><p class="eyebrow">RECONNEXION</p><h1>Le suivi est momentanément interrompu.</h1><p class="muted">Votre ticket est conservé. NEXORA réessaiera automatiquement.</p></section>`;
+    return null;
   }
 }
 
 async function showTrackedTicket() {
-  const savedTicket = localStorage.getItem("nexora_ticket_id");
   render("track", `
     <section class="panel narrow-panel">
       <button class="back-link" data-action="home">← Accueil</button>
       <p class="eyebrow">SUIVI</p><h1>Retrouvez votre ticket.</h1>
-      ${savedTicket ? `<button class="saved-ticket" data-action="open-saved-ticket"><span>Ticket enregistré</span><strong>Reprendre mon suivi →</strong></button>` : ""}
+      <div id="tracked-tickets" class="tracked-tickets"><p class="muted">Chargement des suivis enregistrés…</p></div>
+      ${"Notification" in window && Notification.permission === "default" ? '<button class="button button-outline full-width notification-button" data-action="enable-tracked-notifications">Activer les notifications de suivi</button>' : ""}
       <form data-form="track" class="form-stack">
         <label>Code de suivi du ticket<input name="ticketId" required placeholder="Collez votre code de suivi"></label>
         <button class="button button-dark" type="submit">Voir ma position <span>→</span></button>
       </form>
     </section>
   `);
+  await refreshTrackedTickets();
+  state.refreshTimer = setInterval(refreshTrackedTickets, 5000);
+}
+
+async function refreshTrackedTickets() {
+  if (state.screen !== "track") return;
+  const ids = getTrackedTicketIds();
+  state.trackedTickets = await Promise.all(ids.map(async (id) => {
+    try {
+      let trackedId = id;
+      let ticket = await api(`/api/tickets/${encodeURIComponent(trackedId)}`);
+      for (let redirects = 0; ticket.successorId && redirects < 20; redirects += 1) {
+        const previousId = trackedId;
+        trackedId = ticket.successorId;
+        ticket = await api(`/api/tickets/${encodeURIComponent(trackedId)}`);
+        rememberTicket(trackedId, previousId);
+      }
+      const previousState = state.trackedStates.get(trackedId);
+      if (previousState && (previousState.status !== ticket.status || previousState.state !== ticket.state)) {
+        const message = ticket.status === "called"
+          ? "Votre numéro est appelé. Présentez-vous au service."
+          : ticket.state === "paused"
+            ? "Le service est en pause."
+            : ticket.status === "deferred"
+              ? "Votre passage a été mis de côté."
+              : ticket.status === "cancelled"
+                ? "Votre inscription a été annulée."
+              : previousState.status === "deferred" && ticket.status === "called"
+                ? "Votre passage a été rappelé. Présentez-vous au service."
+                : previousState.status === "called" && ticket.status === "waiting"
+                  ? "Votre inscription reste en attente."
+                  : ticket.message;
+        if ("vibrate" in navigator) navigator.vibrate(ticket.status === "called" ? [200, 100, 200] : 150);
+        if ("Notification" in window && Notification.permission === "granted") {
+          new Notification(ticket.queueName, { body: message });
+        }
+      }
+      state.trackedStates.set(trackedId, { status: ticket.status, state: ticket.state });
+      return { id: trackedId, ticket, error: null };
+    } catch (error) {
+      return { id, ticket: null, error: error.message };
+    }
+  }));
+  const container = document.querySelector("#tracked-tickets");
+  if (!container || state.screen !== "track") return;
+  container.innerHTML = state.trackedTickets.length
+    ? state.trackedTickets.map(({ id, ticket, error }) => ticket
+      ? `<button class="tracked-ticket" data-action="open-tracked-ticket" data-ticket="${escapeHtml(id)}"><span class="tracked-ticket-number">${escapeHtml(ticket.number)}</span><span class="tracked-ticket-info"><strong>${escapeHtml(ticket.queueName)}</strong><small>${escapeHtml(ticket.name)} · ${escapeHtml(ticket.status === "called" ? "À vous — présentez-vous" : ticket.message)}</small><small>Appelé : ${ticket.currentNumber ? String(ticket.currentNumber).padStart(3, "0") : "—"} · Total inscrit : ${ticket.total} · Avant vous : ${ticket.ahead}</small></span><b>→</b></button>`
+      : `<div class="tracked-ticket tracked-ticket-error"><span class="tracked-ticket-info"><strong>Suivi indisponible</strong><small>${escapeHtml(error)}</small></span></div>`
+    ).join("")
+    : '<p class="muted">Aucun ticket enregistré sur cet appareil. Collez le code de suivi reçu lors de l’inscription.</p>';
 }
 
 function formatTime(value) {
@@ -423,6 +500,55 @@ function statsMarkup(queue) {
       <div class="stat"><strong>${queue.carriedOver}</strong><span>Reportés</span></div>
     </div>
   `;
+}
+
+function voiceSettingsMarkup(queue) {
+  const language = queue.voiceLanguage || "fr-FR";
+  return `
+    <div class="voice-settings">
+      <label for="announcement-language">Langue des annonces vocales</label>
+      <select id="announcement-language" data-setting="voiceLanguage">
+        <option value="fr-FR" ${language === "fr-FR" ? "selected" : ""}>Français</option>
+        <option value="ln-CD" ${language === "ln-CD" ? "selected" : ""}>Lingala</option>
+        <option value="sw-CD" ${language === "sw-CD" ? "selected" : ""}>Swahili</option>
+      </select>
+      <small>La voix dépend de celles disponibles dans le navigateur ou l’appareil.</small>
+    </div>
+  `;
+}
+
+function announceTicket(ticket) {
+  if (!("speechSynthesis" in window)) {
+    notify("La synthèse vocale n’est pas disponible sur cet appareil. Vous pouvez appeler le visiteur à voix haute.");
+    return;
+  }
+  const languages = {
+    "fr-FR": {
+      locale: "fr-FR",
+      phrase: `Numéro ${String(ticket.number).padStart(3, "0")}, ${ticket.name}, veuillez vous présenter au service ${state.queue?.name || ""}.`,
+    },
+    "ln-CD": {
+      locale: "ln-CD",
+      phrase: `Nimero ${String(ticket.number).padStart(3, "0")}, ${ticket.name}, boya epai ya service ${state.queue?.name || ""}.`,
+    },
+    "sw-CD": {
+      locale: "sw-CD",
+      phrase: `Nambari ${String(ticket.number).padStart(3, "0")}, ${ticket.name}, tafadhali fika kwenye huduma ya ${state.queue?.name || ""}.`,
+    },
+  };
+  const language = languages[state.queue?.voiceLanguage] || languages["fr-FR"];
+  const voices = speechSynthesis.getVoices();
+  const matchingVoices = voices.filter((voice) => voice.lang.toLowerCase().startsWith(language.locale.slice(0, 2).toLowerCase()));
+  const preferredVoice = matchingVoices.find((voice) => /female|woman|femme|zira|samantha|amelie|audrey|julie/i.test(voice.name));
+  const utterance = new SpeechSynthesisUtterance(language.phrase);
+  utterance.lang = language.locale;
+  utterance.rate = 0.94;
+  utterance.pitch = 1.02;
+  if (preferredVoice || matchingVoices[0]) utterance.voice = preferredVoice || matchingVoices[0];
+  if (!matchingVoices.length) notify(`Aucune voix ${language.locale.slice(0, 2)} n’a été détectée. La voix par défaut sera utilisée.`);
+  utterance.onerror = () => notify("L’annonce vocale n’a pas pu être diffusée. Vous pouvez appeler le visiteur à voix haute.");
+  speechSynthesis.cancel();
+  speechSynthesis.speak(utterance);
 }
 
 function ticketActions(ticket, queueId, isCurrent) {
@@ -449,6 +575,7 @@ function ownerDashboard(queue) {
       <div><p class="eyebrow">ESPACE PROFESSIONNEL</p><h1>${escapeHtml(queue.name)}</h1><p class="muted">${escapeHtml(queue.location || "Votre espace de service")} · Code <strong>${escapeHtml(queue.id)}</strong></p></div>
       <div class="header-actions"><button class="button button-outline" data-action="show-qr">Mon QR code</button><button class="button button-quiet" data-action="logout">Quitter</button></div>
     </section>
+    ${voiceSettingsMarkup(queue)}
     ${active ? `
       <div class="day-toolbar"><div><span class="live-pill"><i></i>${queue.state === "paused" ? "En pause" : "Journée active"}</span><span class="toolbar-detail">${escapeHtml(day.date)} · ${escapeHtml(day.startTime)}–${escapeHtml(day.closingTime)}${day.limit ? ` · Limite ${day.limit}` : ""}</span></div>
         <div class="header-actions">
@@ -676,10 +803,15 @@ document.addEventListener("click", async (event) => {
       localStorage.removeItem("nexora_queue_id");
       loginForm();
     } else if (action === "open-saved-ticket") showTicket(localStorage.getItem("nexora_ticket_id"));
+    else if (action === "open-tracked-ticket") showTicket(button.dataset.ticket);
     else if (action === "enable-notifications") {
       const permission = await Notification.requestPermission();
       notify(permission === "granted" ? "Les notifications de suivi sont activées." : "Les notifications ne sont pas autorisées.");
       await refreshTicket();
+    } else if (action === "enable-tracked-notifications") {
+      const permission = await Notification.requestPermission();
+      notify(permission === "granted" ? "Les notifications de suivi sont activées." : "Les notifications ne sont pas autorisées.");
+      await refreshTrackedTickets();
     }
     else if (action === "copy-ticket") {
       await navigator.clipboard.writeText(`${location.origin}/?ticket=${encodeURIComponent(state.ticketId)}`);
@@ -708,12 +840,7 @@ document.addEventListener("click", async (event) => {
       });
       if (kind === "call") {
         const item = state.queue?.days.flatMap((day) => day.tickets).find((candidate) => candidate.id === ticket);
-        const number = String(item?.number || "").padStart(3, "0");
-        const announcement = `Numéro ${number}, ${item?.name || ""}, au service ${state.queue?.name || ""}.`;
-        if ("speechSynthesis" in window) {
-          speechSynthesis.cancel();
-          speechSynthesis.speak(new SpeechSynthesisUtterance(announcement));
-        }
+        if (item) announceTicket(item);
       }
       await loadDashboard();
     }
@@ -732,6 +859,22 @@ function printArchive(day, serviceName) {
   popup.document.write(`<!doctype html><html lang="fr"><meta charset="utf-8"><title>Rapport ${escapeHtml(day.date)}</title><style>body{font:14px Arial,sans-serif;margin:36px;color:#17211f}h1{font-size:24px}p{color:#59645e}table{width:100%;border-collapse:collapse;margin:22px 0}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd}th{background:#f2f5f2}.stats{display:flex;gap:25px}@media print{body{margin:12mm}}</style><h1>${escapeHtml(serviceName)} — rapport quotidien</h1><p>${escapeHtml(day.date)} · Clôturé le ${escapeHtml(day.closedAt || "")}</p><div class="stats"><span>Nouvelles inscriptions : ${day.tickets.filter((ticket) => ticket.source !== "carryover").length}</span><span>Reportés entrants : ${day.tickets.filter((ticket) => ticket.source === "carryover").length}</span><span>Reçus : ${day.tickets.filter((ticket) => ticket.status === "served").length}</span><span>Annulés : ${day.tickets.filter((ticket) => ticket.status === "cancelled").length}</span><span>Reportés sortants : ${day.tickets.filter((ticket) => ticket.status === "transferred").length}</span></div><table><thead><tr><th>Numéro</th><th>Nom</th><th>Statut</th><th>Origine</th></tr></thead><tbody>${rows}</tbody></table><h2>Historique des actions</h2><ul>${(day.events || []).map((item) => `<li>${escapeHtml(formatTime(item.at))} — ${escapeHtml(item.action.replaceAll("_", " "))}</li>`).join("")}</ul><script>window.print()</script></html>`);
   popup.document.close();
 }
+
+document.addEventListener("change", async (event) => {
+  const setting = event.target.closest("[data-setting='voiceLanguage']");
+  if (!setting || !state.queueId) return;
+  try {
+    const result = await api(`/api/queues/${encodeURIComponent(state.queueId)}/settings`, {
+      method: "PATCH",
+      body: JSON.stringify({ voiceLanguage: setting.value }),
+    });
+    ownerDashboard(result);
+    notify("La langue des annonces a été enregistrée.");
+  } catch (error) {
+    setting.value = state.queue?.voiceLanguage || "fr-FR";
+    notify(error.message);
+  }
+});
 
 document.addEventListener("submit", async (event) => {
   const form = event.target.closest("form[data-form]");
@@ -778,8 +921,9 @@ document.addEventListener("submit", async (event) => {
       await api(`/api/queues/${state.queueId}/day`, { method: "POST", body: JSON.stringify(values) });
       await loadDashboard();
     } else if (form.dataset.form === "track") {
-      localStorage.setItem("nexora_ticket_id", String(values.ticketId).trim());
-      await showTicket(String(values.ticketId).trim());
+      const ticketId = String(values.ticketId).trim();
+      rememberTicket(ticketId);
+      await showTicket(ticketId);
     }
   } catch (error) {
     notify(error.message);
