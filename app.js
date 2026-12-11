@@ -10,6 +10,11 @@ const state = {
   returnTo: "scanner",
   cameraStream: null,
   refreshTimer: null,
+  deviceToken: localStorage.getItem("nexora_device_token"),
+  deviceQueueId: null,
+  wakeLock: null,
+  lastTicketNotice: null,
+  lastServiceState: null,
 };
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -41,7 +46,11 @@ async function api(path, options = {}) {
     },
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || "La requête n’a pas abouti.");
+  if (!response.ok) {
+    const error = new Error(result.error || "La requête n’a pas abouti.");
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 
@@ -55,6 +64,7 @@ function stopCamera() {
 function render(screen, content) {
   stopCamera();
   clearInterval(state.refreshTimer);
+  if (screen !== "kiosk") releaseWakeLock();
   state.screen = screen;
   app.innerHTML = content;
   document.querySelector("#site-menu").classList.add("hidden");
@@ -191,13 +201,80 @@ function kioskForm() {
     <section class="panel narrow-panel">
       <button class="back-link" data-action="home">← Accueil</button>
       <p class="eyebrow">BORNE D’INSCRIPTION</p><h1>Choisissez votre service.</h1>
-      <p class="muted">Saisissez le code affiché à l’accueil pour prendre un numéro sur cet appareil.</p>
+      <p class="muted">Saisissez le code de journée fourni par le professionnel.</p>
+      ${state.deviceToken ? '<button class="saved-ticket" data-action="resume-kiosk"><span>Cette borne a déjà été connectée</span><strong>Reprendre la session de la borne →</strong></button>' : ""}
       <form data-form="kiosk" class="form-stack">
-        <label>Code du service<input name="queueId" required placeholder="Identifiant du service"></label>
-        <button class="button button-dark" type="submit">Continuer <span>→</span></button>
+        <label>Code de connexion<input name="code" required minlength="8" maxlength="8" autocomplete="one-time-code" placeholder="8 caractères"></label>
+        <button class="button button-dark" type="submit">Connecter cette borne <span>→</span></button>
       </form>
     </section>
   `);
+}
+
+function kioskScreen(session, ticket = null) {
+  state.screen = "kiosk-active";
+  app.innerHTML = `
+    <section class="kiosk-screen">
+      <p class="eyebrow">BORNE D’INSCRIPTION</p>
+      <h1>${escapeHtml(session.queueName)}</h1>
+      ${session.state === "paused"
+        ? '<div class="notice notice-warm">Le service est en pause. La borne reste connectée; les inscriptions reprendront à la réouverture.</div>'
+        : !session.registrationOpen
+          ? '<div class="notice notice-warm">Les inscriptions sont fermées pour cette journée.</div>'
+        : ticket
+        ? `<div class="kiosk-receipt"><span>VOTRE NUMÉRO</span><strong>${escapeHtml(ticket.number)}</strong><small>${escapeHtml(ticket.name)}</small></div><p class="muted">Votre numéro a été transmis au service.</p><button class="button button-dark full-width" data-action="kiosk-next">Prendre un autre numéro</button>`
+        : `<p class="muted">Le prochain numéro disponible est</p><div class="kiosk-next-number">${escapeHtml(session.nextNumber)}</div><form data-form="kiosk-visitor" class="form-stack"><label>Votre nom complet<input name="name" required minlength="2" maxlength="120" autocomplete="name" placeholder="Nom et prénom"></label><div class="kiosk-form-actions"><button class="button button-outline" type="button" data-action="speak-name">🎙 Dire mon nom</button><button class="button button-dark" type="submit">Prendre mon numéro <span>→</span></button></div></form><p class="form-note">Votre nom et votre numéro seront transmis au professionnel.</p>`}
+    </section>
+  `;
+}
+
+function releaseWakeLock() {
+  if (state.wakeLock) {
+    state.wakeLock.release().catch(() => {});
+    state.wakeLock = null;
+  }
+}
+
+async function requestWakeLock() {
+  if (!("wakeLock" in navigator)) return;
+  try {
+    state.wakeLock = await navigator.wakeLock.request("screen");
+    state.wakeLock.addEventListener("release", () => { state.wakeLock = null; });
+  } catch {
+    notify("L’écran ne peut pas rester allumé sur cet appareil. La session de la borne reste enregistrée.");
+  }
+}
+
+async function refreshKiosk(ticket = null) {
+  try {
+    const session = await api(`/api/device-sessions/${encodeURIComponent(state.deviceToken)}`);
+    state.deviceQueueId = session.queueId;
+    if (state.screen === "kiosk" || state.screen === "kiosk-active") kioskScreen(session, ticket);
+    if (!ticket && !state.wakeLock) await requestWakeLock();
+  } catch (error) {
+    if (error.status === 410) {
+      clearInterval(state.refreshTimer);
+      state.refreshTimer = null;
+      localStorage.removeItem("nexora_device_token");
+      state.deviceToken = null;
+      kioskForm();
+    } else {
+      state.screen = "kiosk-active";
+      app.innerHTML = `<section class="kiosk-screen"><p class="eyebrow">RECONNEXION DE LA BORNE</p><h1>La connexion est interrompue.</h1><p class="muted">Votre session est conservée sur cet appareil. La borne réessaiera automatiquement.</p><div class="kiosk-next-number">…</div></section>`;
+    }
+    notify(error.message);
+  }
+}
+
+async function connectKiosk(code) {
+  const result = await api("/api/device-sessions", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+  state.deviceToken = result.token;
+  localStorage.setItem("nexora_device_token", result.token);
+  await refreshKiosk();
+  state.refreshTimer = setInterval(() => refreshKiosk(), 5000);
 }
 
 async function openVisitor(queueId, source = "qr") {
@@ -212,13 +289,17 @@ async function openVisitor(queueId, source = "qr") {
   render("visitor", `<section class="panel narrow-panel"><p class="eyebrow">VOTRE INSCRIPTION</p><h1>Vérification du service…</h1></section>`);
   try {
     const queue = await api(`/api/queues/${encodeURIComponent(queueId)}/public`);
-    const canJoin = queue.state === "active" && (queue.limit === null || queue.total < queue.limit);
+    const canJoin = queue.registrationOpen;
     const stateMessage = queue.state === "not_started"
       ? "Les inscriptions ne sont pas encore ouvertes. Revenez lorsque le service aura commencé."
       : queue.state === "closed"
         ? "Les inscriptions de cette journée sont clôturées."
         : queue.state === "paused"
           ? `Le service est en pause${queue.pauseUntil ? ` jusqu’à ${new Date(queue.pauseUntil).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}` : ""}.`
+            : !queue.registrationOpen && queue.state === "active"
+              ? queue.limit !== null && queue.total >= queue.limit
+                ? "La capacité maximale d’inscriptions est atteinte."
+                : "L’heure limite d’inscription de cette journée est dépassée."
           : queue.limit !== null && queue.total >= queue.limit
             ? "La capacité maximale d’inscriptions est atteinte."
             : "";
@@ -257,6 +338,8 @@ async function joinQueue() {
 
 async function showTicket(ticketId) {
   state.ticketId = ticketId;
+  state.lastTicketNotice = null;
+  state.lastServiceState = null;
   render("ticket", `<section class="panel narrow-panel"><p class="eyebrow">VOTRE TICKET</p><h1>Chargement de votre suivi…</h1></section>`);
   await refreshTicket();
   state.refreshTimer = setInterval(refreshTicket, 5000);
@@ -266,17 +349,41 @@ async function refreshTicket() {
   if (state.screen !== "ticket" || !state.ticketId) return;
   try {
     const ticket = await api(`/api/tickets/${encodeURIComponent(state.ticketId)}`);
-    const statusClass = ticket.status === "waiting" ? "ticket-waiting" : "ticket-finished";
-    const extraMessage = ticket.state === "paused" && ticket.status === "waiting"
+    if (ticket.successorId) {
+      state.ticketId = ticket.successorId;
+      localStorage.setItem("nexora_ticket_id", ticket.successorId);
+      return refreshTicket();
+    }
+    const statusClass = ["waiting", "called"].includes(ticket.status) ? "ticket-waiting" : "ticket-finished";
+    const extraMessage = ticket.state === "paused" && ["waiting", "called"].includes(ticket.status)
       ? `<div class="notice notice-warm">Le service est temporairement en pause${ticket.pauseUntil ? `, reprise estimée à ${new Date(ticket.pauseUntil).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}` : ""}.</div>`
       : "";
+    const changedStatus = ticket.status !== state.lastTicketNotice;
+    if (changedStatus) {
+      if (ticket.status === "called" || ticket.status === "deferred" || ticket.status === "cancelled") {
+        if ("vibrate" in navigator) navigator.vibrate(ticket.status === "called" ? [200, 100, 200] : 150);
+      }
+      state.lastTicketNotice = ticket.status;
+    }
+    const statusLabel = ticket.status === "called" ? "Votre numéro est appelé — présentez-vous au service."
+      : ticket.status === "deferred" ? "Votre passage a été mis de côté. Le professionnel pourra vous rappeler."
+        : ticket.status === "transferred" ? "Votre passage est reporté à la prochaine journée."
+          : ticket.message;
+    if (changedStatus && ticket.status !== "waiting" && "Notification" in window && Notification.permission === "granted") {
+        new Notification(ticket.queueName, { body: statusLabel });
+    }
+    if (ticket.state === "paused" && state.lastServiceState !== "paused" && "Notification" in window && Notification.permission === "granted") {
+        new Notification(ticket.queueName, { body: "Le service est en pause." });
+    }
+    state.lastServiceState = ticket.state;
     app.innerHTML = `
       <section class="ticket-page">
         <button class="back-link" data-action="home">← Accueil</button>
         <p class="eyebrow">SUIVI DE VOTRE PASSAGE</p><h1>${escapeHtml(ticket.queueName)}</h1>
-        <div class="ticket-number-card ${statusClass}"><span>VOTRE NUMÉRO</span><strong>${escapeHtml(ticket.number)}</strong><small>${escapeHtml(ticket.message)}</small></div>
-        ${ticket.status === "waiting" ? `<div class="position-card"><span>Personnes avant vous</span><strong>${ticket.ahead}</strong><small>Votre position est actualisée automatiquement.</small></div>` : ""}
+        <div class="ticket-number-card ${statusClass}"><span>VOTRE NUMÉRO</span><strong>${escapeHtml(ticket.number)}</strong><small>${escapeHtml(ticket.name)}</small><small>${escapeHtml(statusLabel)}</small></div>
+        <div class="position-card"><span>Numéro actuellement appelé</span><strong>${ticket.currentNumber ? String(ticket.currentNumber).padStart(3, "0") : "—"}</strong><small>${ticket.total} visiteurs inscrits aujourd’hui · ${ticket.status === "waiting" || ticket.status === "called" ? `${ticket.ahead} personne(s) avant vous` : "Votre inscription est enregistrée"}</small></div>
         ${extraMessage}
+        ${"Notification" in window && Notification.permission === "default" ? '<button class="button button-outline full-width notification-button" data-action="enable-notifications">Activer les notifications</button>' : ""}
         <button class="button button-outline full-width" data-action="copy-ticket">Copier mon lien de suivi</button>
         <p class="form-note">Gardez cette page ouverte ou enregistrez le lien pour retrouver votre suivi.</p>
       </section>
@@ -313,6 +420,7 @@ function statsMarkup(queue) {
       <div class="stat"><strong>${queue.served}</strong><span>Reçus</span></div>
       <div class="stat"><strong>${queue.deferred}</strong><span>À rappeler</span></div>
       <div class="stat"><strong>${queue.cancelled}</strong><span>Annulés</span></div>
+      <div class="stat"><strong>${queue.carriedOver}</strong><span>Reportés</span></div>
     </div>
   `;
 }
@@ -345,9 +453,11 @@ function ownerDashboard(queue) {
       <div class="day-toolbar"><div><span class="live-pill"><i></i>${queue.state === "paused" ? "En pause" : "Journée active"}</span><span class="toolbar-detail">${escapeHtml(day.date)} · ${escapeHtml(day.startTime)}–${escapeHtml(day.closingTime)}${day.limit ? ` · Limite ${day.limit}` : ""}</span></div>
         <div class="header-actions">
           ${queue.state === "paused" ? '<button class="button button-outline" data-action="resume-day">Reprendre</button>' : '<button class="button button-outline" data-action="pause-day">Mettre en pause</button>'}
+          <button class="button button-outline" data-action="connect-device">Connecter un appareil</button>
           <button class="button button-danger" data-action="close-day">Clôturer</button>
         </div>
       </div>
+      ${queue.pendingTransfers ? `<div class="notice notice-warm">${queue.pendingTransfers} visiteur(s) reporté(s) seront placés en tête de la prochaine journée, sans compter comme nouvelles inscriptions.</div>` : ""}
       <div class="dashboard-grid">
         <section class="panel current-panel">
           <div class="section-heading"><div><p class="eyebrow">EN COURS</p><h2>Prochain visiteur</h2></div><span class="live-pill"><i></i>Synchronisé</span></div>
@@ -384,14 +494,45 @@ function ownerDashboard(queue) {
     ${queue.days.length ? `
       <section class="panel archive-panel"><div class="section-heading"><div><p class="eyebrow">HISTORIQUE</p><h2>Journées précédentes</h2></div></div>
         <div class="archive-list">${queue.days.filter((item) => item.state === "closed").map((archived) => `
-          <details class="archive-day"><summary><span>${escapeHtml(archived.date)}</span><small>${archived.tickets.length} inscrits · ${archived.tickets.filter((t) => t.status === "served").length} reçus</small><b>+</b></summary>
-            <div class="archive-tickets">${archived.tickets.length ? archived.tickets.map((ticket) => `<span><strong>${String(ticket.number).padStart(3, "0")}</strong> ${escapeHtml(ticket.name)} <small>${escapeHtml(ticket.status)}</small></span>`).join("") : '<p class="muted">Aucun visiteur inscrit.</p>'}</div>
+          <details class="archive-day"><summary><span>${escapeHtml(archived.date)}</span><small>${archived.tickets.filter((ticket) => ticket.source !== "carryover").length} nouveaux · ${archived.tickets.filter((ticket) => ticket.source === "carryover").length} reportés · ${archived.tickets.filter((t) => t.status === "served").length} reçus</small><b>+</b></summary>
+            <div class="archive-actions"><button class="button button-outline" data-action="print-archive" data-date="${escapeHtml(archived.date)}">Imprimer / PDF</button></div>
+            <div class="archive-tickets">${archived.tickets.length ? archived.tickets.map((ticket) => `<span><strong>${String(ticket.number).padStart(3, "0")}</strong> ${escapeHtml(ticket.name)} <small>${escapeHtml(ticket.status)}${ticket.originDate ? ` · reporté du ${escapeHtml(ticket.originDate)}` : ""}</small></span>`).join("") : '<p class="muted">Aucun visiteur inscrit.</p>'}</div>
+            <div class="archive-events"><h3>Historique des actions</h3>${(archived.events || []).map((item) => `<span>${escapeHtml(formatTime(item.at))} · ${escapeHtml(item.action.replaceAll("_", " "))}${item.number ? ` · ${escapeHtml(String(item.number).padStart(3, "0"))}` : ""}</span>`).join("") || '<small>Aucune action enregistrée.</small>'}</div>
           </details>
         `).join("") || '<p class="muted">Les journées clôturées apparaîtront ici.</p>'}</div>
       </section>
     ` : ""}
   `);
   state.refreshTimer = active ? setInterval(refreshDashboard, 4000) : null;
+}
+
+function showDeviceCode(result) {
+  render("device-code", `
+    <section class="panel narrow-panel">
+      <button class="back-link" data-action="dashboard">← Espace professionnel</button>
+      <p class="eyebrow">CONNEXION DE LA BORNE</p><h1>Code de cette journée.</h1>
+      <p class="muted">Saisissez ce code sur l’appareil d’accueil. Il ne fonctionne que pendant la journée active. Vous pouvez générer un nouveau code à tout moment.</p>
+      <div class="device-code">${escapeHtml(result.code)}</div>
+      <p class="form-note">Journée du ${escapeHtml(result.date)} · La borne sera déconnectée à la clôture.</p>
+      <button class="button button-outline full-width" data-action="connect-device">Générer un nouveau code</button>
+    </section>
+  `);
+}
+
+function showCloseChoices() {
+  const pending = state.queue?.days.find((day) => day.state === state.queue.state)?.tickets
+    .filter((ticket) => ticket.status === "waiting" || ticket.status === "deferred") || [];
+  render("close-day", `
+    <section class="panel narrow-panel">
+      <button class="back-link" data-action="dashboard">← Retour à la journée</button>
+      <p class="eyebrow">CLÔTURE DE LA JOURNÉE</p><h1>Que faire des visiteurs restants&nbsp;?</h1>
+      <p class="muted">La journée sera archivée en lecture seule et la borne sera déconnectée. ${pending.length} visiteur(s) restent à traiter.</p>
+      <div class="close-options">
+        <button class="close-option" data-action="confirm-close" data-kind="cancel"><strong>Annuler les visiteurs restants</strong><small>Ils seront inscrits comme annulés dans les archives.</small></button>
+        <button class="close-option" data-action="confirm-close" data-kind="transfer"><strong>Reporter à la prochaine journée</strong><small>Ils garderont leur identité et passeront avant les nouvelles inscriptions.</small></button>
+      </div>
+    </section>
+  `);
 }
 
 async function refreshDashboard() {
@@ -492,6 +633,39 @@ document.addEventListener("click", async (event) => {
     else if (action === "login") loginForm();
     else if (action === "track") showTrackedTicket();
     else if (action === "kiosk") kioskForm();
+    else if (action === "resume-kiosk") {
+      await refreshKiosk();
+      if (state.screen === "kiosk-active") state.refreshTimer = setInterval(() => refreshKiosk(), 5000);
+    } else if (action === "kiosk-next") refreshKiosk();
+    else if (action === "speak-name") {
+      const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!Recognition) {
+        notify("La saisie vocale n’est pas disponible sur cet appareil.");
+      } else {
+        const recognition = new Recognition();
+        recognition.lang = "fr-FR";
+        recognition.interimResults = false;
+        recognition.onresult = (result) => {
+          const input = document.querySelector('form[data-form="kiosk-visitor"] input[name="name"]');
+          if (input) input.value = result.results[0][0].transcript;
+        };
+        recognition.onerror = () => notify("La reconnaissance vocale n’a pas abouti. Vous pouvez saisir votre nom.");
+        recognition.start();
+      }
+    } else if (action === "connect-device") {
+      const result = await api(`/api/queues/${state.queueId}/device-code`, { method: "POST", body: JSON.stringify({}) });
+      showDeviceCode(result);
+    } else if (action === "confirm-close") {
+      const kind = button.dataset.kind;
+      await api(`/api/queues/${state.queueId}/close`, {
+        method: "POST",
+        body: JSON.stringify({ remainingAction: kind }),
+      });
+      await loadDashboard();
+    } else if (action === "print-archive") {
+      const day = state.queue?.days.find((item) => item.date === button.dataset.date);
+      if (day) printArchive(day, state.queue.name);
+    }
     else if (action === "start-camera") startCamera();
     else if (action === "join-queue") joinQueue();
     else if (action === "dashboard") loadDashboard();
@@ -502,6 +676,11 @@ document.addEventListener("click", async (event) => {
       localStorage.removeItem("nexora_queue_id");
       loginForm();
     } else if (action === "open-saved-ticket") showTicket(localStorage.getItem("nexora_ticket_id"));
+    else if (action === "enable-notifications") {
+      const permission = await Notification.requestPermission();
+      notify(permission === "granted" ? "Les notifications de suivi sont activées." : "Les notifications ne sont pas autorisées.");
+      await refreshTicket();
+    }
     else if (action === "copy-ticket") {
       await navigator.clipboard.writeText(`${location.origin}/?ticket=${encodeURIComponent(state.ticketId)}`);
       notify("Lien de suivi copié.");
@@ -520,10 +699,7 @@ document.addEventListener("click", async (event) => {
       await api(`/api/queues/${state.queueId}/pause`, { method: "POST", body: JSON.stringify({ resume: true }) });
       await loadDashboard();
     } else if (action === "close-day") {
-      if (confirm("Clôturer cette journée ? Les inscriptions seront arrêtées et les archives passeront en lecture seule.")) {
-        await api(`/api/queues/${state.queueId}/close`, { method: "POST", body: JSON.stringify({}) });
-        await loadDashboard();
-      }
+      showCloseChoices();
     } else if (action === "ticket-action") {
       const { ticket, kind } = button.dataset;
       await api(`/api/queues/${state.queueId}/tickets/${ticket}/action`, {
@@ -546,6 +722,17 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+function printArchive(day, serviceName) {
+  const popup = window.open("", "_blank");
+  if (!popup) {
+    notify("Autorisez les fenêtres contextuelles pour imprimer l’archive.");
+    return;
+  }
+  const rows = day.tickets.map((ticket) => `<tr><td>${String(ticket.number).padStart(3, "0")}</td><td>${escapeHtml(ticket.name)}</td><td>${escapeHtml(ticket.status)}</td><td>${escapeHtml(ticket.source === "carryover" ? `Reporté du ${ticket.originDate || ""}` : ticket.source)}</td></tr>`).join("");
+  popup.document.write(`<!doctype html><html lang="fr"><meta charset="utf-8"><title>Rapport ${escapeHtml(day.date)}</title><style>body{font:14px Arial,sans-serif;margin:36px;color:#17211f}h1{font-size:24px}p{color:#59645e}table{width:100%;border-collapse:collapse;margin:22px 0}th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd}th{background:#f2f5f2}.stats{display:flex;gap:25px}@media print{body{margin:12mm}}</style><h1>${escapeHtml(serviceName)} — rapport quotidien</h1><p>${escapeHtml(day.date)} · Clôturé le ${escapeHtml(day.closedAt || "")}</p><div class="stats"><span>Nouvelles inscriptions : ${day.tickets.filter((ticket) => ticket.source !== "carryover").length}</span><span>Reportés entrants : ${day.tickets.filter((ticket) => ticket.source === "carryover").length}</span><span>Reçus : ${day.tickets.filter((ticket) => ticket.status === "served").length}</span><span>Annulés : ${day.tickets.filter((ticket) => ticket.status === "cancelled").length}</span><span>Reportés sortants : ${day.tickets.filter((ticket) => ticket.status === "transferred").length}</span></div><table><thead><tr><th>Numéro</th><th>Nom</th><th>Statut</th><th>Origine</th></tr></thead><tbody>${rows}</tbody></table><h2>Historique des actions</h2><ul>${(day.events || []).map((item) => `<li>${escapeHtml(formatTime(item.at))} — ${escapeHtml(item.action.replaceAll("_", " "))}</li>`).join("")}</ul><script>window.print()</script></html>`);
+  popup.document.close();
+}
+
 document.addEventListener("submit", async (event) => {
   const form = event.target.closest("form[data-form]");
   if (!form) return;
@@ -564,7 +751,17 @@ document.addEventListener("submit", async (event) => {
     } else if (form.dataset.form === "join-code") {
       await openVisitor(String(values.queueId).trim(), "qr");
     } else if (form.dataset.form === "kiosk") {
-      await openVisitor(String(values.queueId).trim(), "kiosk");
+      await connectKiosk(String(values.code).trim());
+    } else if (form.dataset.form === "kiosk-visitor") {
+      const result = await api(`/api/queues/${encodeURIComponent(state.deviceQueueId)}/visitors`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${state.deviceToken}` },
+        body: JSON.stringify({ name: String(values.name).trim(), source: "kiosk" }),
+      });
+      state.refreshTimer = null;
+      const session = await api(`/api/device-sessions/${encodeURIComponent(state.deviceToken)}`);
+      kioskScreen(session, result);
+      if ("vibrate" in navigator) navigator.vibrate(100);
     } else if (form.dataset.form === "create-account") {
       const result = await api("/api/professionals", { method: "POST", body: JSON.stringify(values) });
       state.queueId = result.queue.id;
