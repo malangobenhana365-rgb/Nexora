@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f7fb">
+    <meta name="description" content="NEXORA simplifie la gestion des files d’attente.">
+    <title>NEXORA — Une attente mieux organisée</title>
+    <link rel="stylesheet" href="/styl.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="/" data-action="home" aria-label="NEXORA, accueil">
+        <span class="brand-mark">N</span>
+        <span>NEXORA</span>
+      </a>
+      <button class="menu-button" type="button" aria-label="Ouvrir le menu" aria-expanded="false" data-action="toggle-menu">
+        <span></span><span></span><span></span>
+      </button>
+      <nav class="menu hidden" id="site-menu">
+        <button type="button" data-action="home">Accueil</button>
+        <button type="button" data-action="identity">Changer le nom du scanner</button>
+        <a href="#about">À propos</a>
+        <a href="#privacy">Confidentialité</a>
+      </nav>
+    </header>
+    <main id="app" class="app-shell" aria-live="polite"></main>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <footer>© 2026 Tower Sky Digital <span>·</span> NEXORA</footer>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

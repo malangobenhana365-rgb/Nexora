@@ -1,1 +1,415 @@
-xfghjjjn
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const { URL } = require("node:url");
+const QRCode = require("qrcode");
+const { readStore, writeStore } = require("./db");
+
+const publicDirectory = __dirname;
+const sessions = new Map();
+const mimeTypes = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString("hex")) {
+  const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function passwordMatches(password, savedHash) {
+  const [salt, expectedHex] = savedHash.split(":");
+  const actual = crypto.scryptSync(password, salt, 64);
+  const expected = Buffer.from(expectedHex, "hex");
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+function json(response, status, value, headers = {}) {
+  response.writeHead(status, { "content-type": "application/json; charset=utf-8", ...headers });
+  response.end(JSON.stringify(value));
+}
+
+function sessionCookie(token, request) {
+  const secure = request.socket.encrypted || request.headers["x-forwarded-proto"] === "https" ? "; Secure" : "";
+  return `nexora_session=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200${secure}`;
+}
+
+function readBody(request) {
+  return new Promise((resolve, reject) => {
+    let body = "";
+    request.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > 1_000_000) {
+        reject(new HttpError(413, "Requête trop volumineuse."));
+        request.destroy();
+      }
+    });
+    request.on("end", () => {
+      try {
+        resolve(body ? JSON.parse(body) : {});
+      } catch {
+        reject(new HttpError(400, "Le format de la requête est invalide."));
+      }
+    });
+    request.on("error", reject);
+  });
+}
+
+function getSession(request, queueId) {
+  const cookies = Object.fromEntries(
+    (request.headers.cookie || "")
+      .split(";")
+      .map((cookie) => cookie.trim().split("="))
+      .filter(([name, value]) => name && value),
+  );
+  const session = sessions.get(cookies.nexora_session);
+  if (!session || session.expiresAt < Date.now() || session.queueId !== queueId) {
+    throw new HttpError(401, "Session expirée. Connectez-vous de nouveau.");
+  }
+  return session;
+}
+
+function findQueue(store, queueId) {
+  const queue = store.queues.find((item) => item.id === queueId);
+  if (!queue) throw new HttpError(404, "Service introuvable.");
+  return queue;
+}
+
+function activeDay(queue) {
+  return queue.days.find((day) => day.state === "active" || day.state === "paused") || null;
+}
+
+function queueSummary(queue) {
+  const day = activeDay(queue) || queue.days[0] || null;
+  const tickets = day?.tickets || [];
+  return {
+    id: queue.id,
+    name: queue.name,
+    location: queue.location,
+    state: day?.state || "not_started",
+    date: day?.date || null,
+    closingTime: day?.closingTime || null,
+    pauseUntil: day?.pauseUntil || null,
+    total: tickets.length,
+    waiting: tickets.filter((ticket) => ticket.status === "waiting").length,
+    served: tickets.filter((ticket) => ticket.status === "served").length,
+    cancelled: tickets.filter((ticket) => ticket.status === "cancelled").length,
+    deferred: tickets.filter((ticket) => ticket.status === "deferred").length,
+    limit: day?.limit ?? null,
+  };
+}
+
+function ownerQueue(queue) {
+  return {
+    ...queueSummary(queue),
+    days: queue.days.map((day) => ({
+      ...day,
+      tickets: day.tickets.map((ticket) => ({ ...ticket })),
+    })),
+    qrUrl: `/?queue=${encodeURIComponent(queue.id)}`,
+  };
+}
+
+function ticketForAction(day, ticketId) {
+  const ticket = day.tickets.find((item) => item.id === ticketId);
+  if (!ticket) throw new HttpError(404, "Visiteur introuvable.");
+  return ticket;
+}
+
+function recalculateCurrent(day) {
+  const existing = day.tickets.find((ticket) => ticket.id === day.currentTicketId);
+  if (existing?.status === "waiting") return;
+  day.currentTicketId = day.tickets.find((ticket) => ticket.status === "waiting")?.id || null;
+}
+
+function isAfterClosingTime(closingTime) {
+  const [hour, minute] = closingTime.split(":").map(Number);
+  const now = new Date();
+  return now.getHours() * 60 + now.getMinutes() >= hour * 60 + minute;
+}
+
+function createServer() {
+  return http.createServer(async (request, response) => {
+    const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
+    const pathname = decodeURIComponent(url.pathname);
+
+    try {
+      if (request.method === "GET" && pathname === "/api/health") {
+        return json(response, 200, { ok: true });
+      }
+
+      if (request.method === "POST" && pathname === "/api/professionals") {
+        const body = await readBody(request);
+        const name = String(body.name || "").trim();
+        const location = String(body.location || "").trim();
+        const password = String(body.password || "");
+        if (name.length < 2 || name.length > 100) throw new HttpError(400, "Le nom du service doit contenir entre 2 et 100 caractères.");
+        if (location.length > 160) throw new HttpError(400, "L’adresse ne peut pas dépasser 160 caractères.");
+        if (password.length < 8 || password.length > 128) throw new HttpError(400, "Le code secret doit contenir au moins 8 caractères.");
+
+        const store = readStore();
+        const queue = {
+          id: crypto.randomUUID(),
+          name,
+          location,
+          passwordHash: hashPassword(password),
+          days: [],
+        };
+        store.queues.push(queue);
+        writeStore(store);
+
+        const token = crypto.randomBytes(32).toString("hex");
+        sessions.set(token, { queueId: queue.id, expiresAt: Date.now() + 12 * 60 * 60 * 1000 });
+        return json(response, 201, { queue: ownerQueue(queue) }, {
+          "set-cookie": sessionCookie(token, request),
+        });
+      }
+
+      if (request.method === "POST" && pathname === "/api/sessions") {
+        const body = await readBody(request);
+        const store = readStore();
+        const queue = findQueue(store, String(body.queueId || ""));
+        if (!passwordMatches(String(body.password || ""), queue.passwordHash)) {
+          throw new HttpError(401, "Identifiant ou code secret incorrect.");
+        }
+        const token = crypto.randomBytes(32).toString("hex");
+        sessions.set(token, { queueId: queue.id, expiresAt: Date.now() + 12 * 60 * 60 * 1000 });
+        return json(response, 200, { queue: ownerQueue(queue) }, {
+          "set-cookie": sessionCookie(token, request),
+        });
+      }
+
+      const publicQueueMatch = pathname.match(/^\/api\/queues\/([^/]+)\/public$/);
+      if (request.method === "GET" && publicQueueMatch) {
+        const queue = findQueue(readStore(), publicQueueMatch[1]);
+        return json(response, 200, queueSummary(queue));
+      }
+
+      const privateQueueMatch = pathname.match(/^\/api\/queues\/([^/]+)$/);
+      if (request.method === "GET" && privateQueueMatch) {
+        const store = readStore();
+        const queue = findQueue(store, privateQueueMatch[1]);
+        getSession(request, queue.id);
+        return json(response, 200, ownerQueue(queue));
+      }
+
+      const qrMatch = pathname.match(/^\/api\/queues\/([^/]+)\/qr$/);
+      if (request.method === "GET" && qrMatch) {
+        const queue = findQueue(readStore(), qrMatch[1]);
+        getSession(request, queue.id);
+        const protocol = request.socket.encrypted || request.headers["x-forwarded-proto"] === "https" ? "https" : "http";
+        const qr = await QRCode.toDataURL(new URL(`/?queue=${encodeURIComponent(queue.id)}`, `${protocol}://${request.headers.host}`).toString(), {
+          margin: 2,
+          width: 360,
+        });
+        return json(response, 200, { qr });
+      }
+
+      const ticketMatch = pathname.match(/^\/api\/tickets\/([^/]+)$/);
+      if (request.method === "GET" && ticketMatch) {
+        const store = readStore();
+        for (const queue of store.queues) {
+          for (const day of queue.days) {
+            const ticket = day.tickets.find((item) => item.id === ticketMatch[1]);
+            if (!ticket) continue;
+            const waitingTickets = day.tickets.filter((item) => item.status === "waiting");
+            const currentIndex = waitingTickets.findIndex((item) => item.id === day.currentTicketId);
+            const ticketIndex = waitingTickets.findIndex((item) => item.id === ticket.id);
+            const statusMessages = {
+              waiting: "Vous êtes dans la file d’attente.",
+              served: "Votre passage est terminé. Merci.",
+              cancelled: "Votre inscription a été annulée.",
+              deferred: "Votre passage a été mis de côté. Contactez l’accueil si nécessaire.",
+            };
+            return json(response, 200, {
+              id: ticket.id,
+              queueName: queue.name,
+              number: String(ticket.number).padStart(3, "0"),
+              name: ticket.name,
+              status: ticket.status,
+              ahead: ticket.status === "waiting" && ticketIndex >= 0
+                ? Math.max(0, ticketIndex - Math.max(currentIndex, 0))
+                : 0,
+              state: day.state,
+              pauseUntil: day.pauseUntil || null,
+              message: statusMessages[ticket.status],
+            });
+          }
+        }
+        throw new HttpError(404, "Ticket introuvable.");
+      }
+
+      const dayRoute = pathname.match(/^\/api\/queues\/([^/]+)\/day$/);
+      if (request.method === "POST" && dayRoute) {
+        const store = readStore();
+        const queue = findQueue(store, dayRoute[1]);
+        getSession(request, queue.id);
+        if (activeDay(queue)) throw new HttpError(409, "Une journée est déjà en cours.");
+        const body = await readBody(request);
+        const date = String(body.date || "");
+        const startTime = String(body.startTime || "");
+        const closingTime = String(body.closingTime || "");
+        const limit = body.limit === "" || body.limit == null ? null : Number(body.limit);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(closingTime)) {
+          throw new HttpError(400, "La date et les heures de la journée sont obligatoires.");
+        }
+        if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > 100000)) {
+          throw new HttpError(400, "La limite doit être un nombre entier positif.");
+        }
+        const day = {
+          id: crypto.randomUUID(),
+          date,
+          startTime,
+          closingTime,
+          limit,
+          state: "active",
+          startedAt: new Date().toISOString(),
+          closedAt: null,
+          pauseUntil: null,
+          currentTicketId: null,
+          tickets: [],
+        };
+        queue.days.unshift(day);
+        writeStore(store);
+        return json(response, 201, ownerQueue(queue));
+      }
+
+      const visitorsRoute = pathname.match(/^\/api\/queues\/([^/]+)\/visitors$/);
+      if (request.method === "POST" && visitorsRoute) {
+        const store = readStore();
+        const queue = findQueue(store, visitorsRoute[1]);
+        const day = activeDay(queue);
+        if (!day || day.state !== "active") throw new HttpError(409, "Les inscriptions sont fermées pour le moment.");
+        if (isAfterClosingTime(day.closingTime)) throw new HttpError(409, "L’heure limite d’inscription est dépassée.");
+        if (day.limit !== null && day.tickets.length >= day.limit) throw new HttpError(409, "La capacité maximale de la journée est atteinte.");
+        const body = await readBody(request);
+        const name = String(body.name || "").trim();
+        if (name.length < 2 || name.length > 120) throw new HttpError(400, "Veuillez saisir un nom complet valide.");
+        const ticket = {
+          id: crypto.randomUUID(),
+          number: day.tickets.length + 1,
+          name,
+          source: body.source === "kiosk" ? "kiosk" : "qr",
+          status: "waiting",
+          registeredAt: new Date().toISOString(),
+          calledAt: null,
+          completedAt: null,
+        };
+        day.tickets.push(ticket);
+        if (!day.currentTicketId) day.currentTicketId = ticket.id;
+        writeStore(store);
+        return json(response, 201, {
+          id: ticket.id,
+          number: String(ticket.number).padStart(3, "0"),
+          queueName: queue.name,
+        });
+      }
+
+      const actionRoute = pathname.match(/^\/api\/queues\/([^/]+)\/tickets\/([^/]+)\/action$/);
+      if (request.method === "POST" && actionRoute) {
+        const store = readStore();
+        const queue = findQueue(store, actionRoute[1]);
+        getSession(request, queue.id);
+        const day = activeDay(queue);
+        if (!day) throw new HttpError(409, "Aucune journée active.");
+        const body = await readBody(request);
+        const ticket = ticketForAction(day, actionRoute[2]);
+        if (body.action === "call" && ticket.status === "waiting") {
+          ticket.calledAt = new Date().toISOString();
+          day.currentTicketId = ticket.id;
+        } else if (body.action === "served" && ticket.status === "waiting") {
+          ticket.status = "served";
+          ticket.completedAt = new Date().toISOString();
+          recalculateCurrent(day);
+        } else if (body.action === "cancel" && ticket.status === "waiting") {
+          ticket.status = "cancelled";
+          ticket.completedAt = new Date().toISOString();
+          recalculateCurrent(day);
+        } else if (body.action === "defer" && ticket.status === "waiting") {
+          ticket.status = "deferred";
+          recalculateCurrent(day);
+        } else if (body.action === "recall" && ticket.status === "deferred") {
+          ticket.status = "waiting";
+          recalculateCurrent(day);
+        } else {
+          throw new HttpError(409, "Cette action ne peut pas être appliquée à ce visiteur.");
+        }
+        writeStore(store);
+        return json(response, 200, ownerQueue(queue));
+      }
+
+      const pauseRoute = pathname.match(/^\/api\/queues\/([^/]+)\/pause$/);
+      if (request.method === "POST" && pauseRoute) {
+        const store = readStore();
+        const queue = findQueue(store, pauseRoute[1]);
+        getSession(request, queue.id);
+        const day = activeDay(queue);
+        if (!day) throw new HttpError(409, "Aucune journée active.");
+        const body = await readBody(request);
+        if (body.resume) {
+          day.state = "active";
+          day.pauseUntil = null;
+        } else {
+          const minutes = Number(body.minutes);
+          if (!Number.isInteger(minutes) || minutes < 1 || minutes > 480) {
+            throw new HttpError(400, "La durée de pause doit être comprise entre 1 et 480 minutes.");
+          }
+          day.state = "paused";
+          day.pauseUntil = new Date(Date.now() + minutes * 60_000).toISOString();
+        }
+        writeStore(store);
+        return json(response, 200, ownerQueue(queue));
+      }
+
+      const closeRoute = pathname.match(/^\/api\/queues\/([^/]+)\/close$/);
+      if (request.method === "POST" && closeRoute) {
+        const store = readStore();
+        const queue = findQueue(store, closeRoute[1]);
+        getSession(request, queue.id);
+        const day = activeDay(queue);
+        if (!day) throw new HttpError(409, "Aucune journée active.");
+        day.state = "closed";
+        day.closedAt = new Date().toISOString();
+        day.pauseUntil = null;
+        writeStore(store);
+        return json(response, 200, ownerQueue(queue));
+      }
+
+      if (request.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        return fs.createReadStream(path.join(publicDirectory, "index.html")).pipe(response);
+      }
+
+      if (request.method === "GET" && ["/app.js", "/styl.css"].includes(pathname)) {
+        const filePath = path.join(publicDirectory, pathname.slice(1));
+        response.writeHead(200, { "content-type": mimeTypes[path.extname(filePath)] });
+        return fs.createReadStream(filePath).pipe(response);
+      }
+
+      return json(response, 404, { error: "Ressource introuvable." });
+    } catch (error) {
+      if (error instanceof HttpError) return json(response, error.status, { error: error.message });
+      console.error(error);
+      return json(response, 500, { error: "Une erreur est survenue. Réessayez." });
+    }
+  });
+}
+
+if (require.main === module) {
+  const port = Number(process.env.PORT) || 3000;
+  createServer().listen(port, () => {
+    console.log(`NEXORA est disponible sur http://localhost:${port}`);
+  });
+}
+
+module.exports = { createServer };
