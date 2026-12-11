@@ -16,7 +16,9 @@ Ouvrir ensuite `http://localhost:3000`. Les données sont conservées dans `data
 - Création d’un espace professionnel ou d’établissement, puis connexion avec un code secret.
 - Création, pause, reprise et clôture d’une journée avec une limite facultative d’inscriptions.
 - Inscriptions synchronisées par QR code ou depuis un appareil d’accueil, numérotation commune et suivi du ticket.
-- Appel vocal, passage au visiteur suivant, annulation et rappel ultérieur.
-- Statistiques de journée et consultation en lecture seule des journées clôturées.
+- Code de connexion propre à chaque journée pour les bornes, session réutilisable jusqu’à la clôture et maintien d’écran sur les navigateurs compatibles.
+- Appel vocal, notifications de suivi selon les permissions du navigateur, passage au visiteur suivant, annulation et rappel ultérieur.
+- Clôture avec annulation ou report des visiteurs restants; report prioritaire à la prochaine journée sans comptabilisation comme nouvelle inscription.
+- Journal des actions, statistiques et consultation/ impression PDF via le navigateur des journées clôturées en lecture seule.
 
-Le compte d’établissement de ce MVP gère une seule file. Les comptes collaborateurs, le multi-service, les notifications externes, les exports PDF et le déploiement multi-instance ne sont pas inclus. Le stockage JSON et les sessions en mémoire conviennent à une démonstration ou à un déploiement mono-instance, pas à une exploitation de production à grande échelle.
+Le compte d’établissement de ce MVP gère une seule file. Les comptes collaborateurs et leurs rôles, le multi-service, les notifications push hors navigateur, les exports PDF natifs, le fonctionnement hors ligne et le déploiement multi-instance ne sont pas inclus. Les rapports peuvent être imprimés ou enregistrés en PDF depuis le navigateur. Les annonces vocales utilisent la synthèse disponible dans le navigateur et ne garantissent pas la prononciation des noms locaux. Le stockage JSON et les sessions professionnelles en mémoire conviennent à une démonstration ou à un déploiement mono-instance, pas à une exploitation de production à grande échelle.

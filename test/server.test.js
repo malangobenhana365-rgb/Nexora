@@ -12,6 +12,7 @@ const { createServer } = require("../server");
 let server;
 let baseUrl;
 let cookie;
+let deviceToken;
 
 async function request(route, options = {}) {
   const response = await fetch(`${baseUrl}${route}`, {
@@ -74,26 +75,82 @@ test("central queue lifecycle is persistent, private, and numbered across visito
   });
   assert.equal(day.response.status, 201);
 
-  const first = await request(`/api/queues/${queueId}/visitors`, {
+  const deviceCode = await request(`/api/queues/${queueId}/device-code`, {
     method: "POST",
-    body: JSON.stringify({ name: "Amina K.", source: "qr" }),
+    body: JSON.stringify({}),
   });
-  const second = await request(`/api/queues/${queueId}/visitors`, {
+  assert.equal(deviceCode.response.status, 200);
+  assert.match(deviceCode.body.code, /^[2-9A-HJ-NP-Z]{8}$/);
+
+  const invalidDevice = await request("/api/device-sessions", {
     method: "POST",
-    body: JSON.stringify({ name: "Benoît M.", source: "kiosk" }),
+    body: JSON.stringify({ code: "23456789" }),
   });
-  assert.equal(first.body.number, "001");
-  assert.equal(second.body.number, "002");
+  assert.equal(invalidDevice.response.status, 404);
+
+  const connectedDevice = await request("/api/device-sessions", {
+    method: "POST",
+    body: JSON.stringify({ code: deviceCode.body.code }),
+  });
+  assert.equal(connectedDevice.response.status, 200);
+  deviceToken = connectedDevice.body.token;
+  assert.equal((await request(`/api/device-sessions/${deviceToken}`)).body.nextNumber, "001");
+
+  const [first, second] = await Promise.all([
+    request(`/api/queues/${queueId}/visitors`, {
+      method: "POST",
+      body: JSON.stringify({ name: "Amina K.", source: "qr" }),
+    }),
+    request(`/api/queues/${queueId}/visitors`, {
+      method: "POST",
+      body: JSON.stringify({ name: "Benoît M.", source: "kiosk" }),
+      headers: { authorization: `Bearer ${deviceToken}` },
+    }),
+  ]);
+  assert.deepEqual([first.body.number, second.body.number].sort(), ["001", "002"]);
 
   const current = await request(`/api/queues/${queueId}`);
   assert.equal(current.body.waiting, 2);
-  assert.equal(current.body.days[0].tickets[1].source, "kiosk");
+  assert.deepEqual(new Set(current.body.days[0].tickets.map((ticket) => ticket.source)), new Set(["qr", "kiosk"]));
+  assert.equal("passwordHash" in current.body, false);
+  assert.equal("deviceCodeHash" in current.body.days[0], false);
+  assert.equal(current.body.days[0].deviceSessions, undefined);
+  const atCapacity = await request(`/api/queues/${queueId}/visitors`, {
+    method: "POST",
+    body: JSON.stringify({ name: "Dépassement de capacité" }),
+  });
+  assert.equal(atCapacity.response.status, 409);
 
   const called = await request(`/api/queues/${queueId}/tickets/${first.body.id}/action`, {
     method: "POST",
     body: JSON.stringify({ action: "call" }),
   });
   assert.equal(called.body.days[0].tickets[0].status, "waiting");
+  const calledTracking = await request(`/api/tickets/${first.body.id}`);
+  assert.equal(calledTracking.body.status, "called");
+  assert.equal(calledTracking.body.currentNumber, 1);
+  assert.equal(calledTracking.body.total, 2);
+  assert.ok(called.body.days[0].events.some((event) => event.action === "visitor_called"));
+
+  const paused = await request(`/api/queues/${queueId}/pause`, {
+    method: "POST",
+    body: JSON.stringify({ minutes: 30 }),
+  });
+  assert.equal(paused.body.state, "paused");
+  const pausedDeviceSession = await request(`/api/device-sessions/${deviceToken}`);
+  assert.equal(pausedDeviceSession.body.state, "paused");
+  const pausedSignup = await request(`/api/queues/${queueId}/visitors`, {
+    method: "POST",
+    body: JSON.stringify({ name: "Camille T." }),
+  });
+  assert.equal(pausedSignup.response.status, 409);
+
+  const resumed = await request(`/api/queues/${queueId}/pause`, {
+    method: "POST",
+    body: JSON.stringify({ resume: true }),
+  });
+  assert.equal(resumed.body.state, "active");
+
   const served = await request(`/api/queues/${queueId}/tickets/${first.body.id}/action`, {
     method: "POST",
     body: JSON.stringify({ action: "served" }),
@@ -111,9 +168,14 @@ test("central queue lifecycle is persistent, private, and numbered across visito
 
   const closed = await request(`/api/queues/${queueId}/close`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify({ remainingAction: "transfer" }),
   });
   assert.equal(closed.body.state, "closed");
+  assert.equal(closed.body.transferred, 1);
+  assert.equal(closed.body.pendingTransfers, 1);
+
+  const disconnectedDevice = await request(`/api/device-sessions/${deviceToken}`);
+  assert.equal(disconnectedDevice.response.status, 410);
 
   const rejectedJoin = await request(`/api/queues/${queueId}/visitors`, {
     method: "POST",
@@ -123,4 +185,45 @@ test("central queue lifecycle is persistent, private, and numbered across visito
 
   const closedStatus = await request(`/api/queues/${queueId}/public`);
   assert.equal(closedStatus.body.state, "closed");
+
+  const archivedAction = await request(`/api/queues/${queueId}/tickets/${second.body.id}/action`, {
+    method: "POST",
+    body: JSON.stringify({ action: "served" }),
+  });
+  assert.equal(archivedAction.response.status, 409);
+
+  const nextDayInput = {
+      date: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+      startTime: "08:00",
+      closingTime: "23:59",
+      limit: 2,
+  };
+  const dayStarts = await Promise.all([
+    request(`/api/queues/${queueId}/day`, { method: "POST", body: JSON.stringify(nextDayInput) }),
+    request(`/api/queues/${queueId}/day`, { method: "POST", body: JSON.stringify(nextDayInput) }),
+  ]);
+  assert.deepEqual(dayStarts.map((result) => result.response.status).sort(), [201, 409]);
+  const nextDay = dayStarts.find((result) => result.response.status === 201);
+  assert.equal(nextDay.body.total, 0);
+  assert.equal(nextDay.body.waiting, 1);
+  assert.equal(nextDay.body.carriedOver, 1);
+  assert.equal(nextDay.body.days[0].tickets[0].source, "carryover");
+  assert.equal(nextDay.body.days[0].tickets[0].number, 1);
+  assert.equal(nextDay.body.days[0].tickets[0].name, "Benoît M.");
+
+  const transferredTracking = await request(`/api/tickets/${second.body.id}`);
+  assert.equal(transferredTracking.body.status, "transferred");
+  assert.equal(transferredTracking.body.successorId, nextDay.body.days[0].tickets[0].id);
+
+  const assignedAfterTransfer = await request(`/api/queues/${queueId}/visitors`, {
+    method: "POST",
+    body: JSON.stringify({ name: "Chloé T.", source: "qr" }),
+  });
+  assert.equal(assignedAfterTransfer.body.number, "002");
+
+  const finishedDay = await request(`/api/queues/${queueId}/close`, {
+    method: "POST",
+    body: JSON.stringify({ remainingAction: "cancel" }),
+  });
+  assert.equal(finishedDay.body.cancelled, 2);
 });
