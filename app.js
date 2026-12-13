@@ -100,25 +100,25 @@ function home() {
       </div>
       <div class="hero-art" aria-hidden="true">
         <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
-        <div class="ticket-art"><span>VOTRE NUMÉRO</span><strong>024</strong><small>La file avance.</small></div>
+        <div class="ticket-art"><span>VOTRE NUMÉRO</span><strong>024</strong><small><i></i> La file avance.</small></div>
         <span class="spark spark-one">✦</span><span class="spark spark-two">✳</span>
       </div>
     </section>
     <section class="home-actions" aria-label="Actions principales">
       <button class="action-card action-primary" data-action="scan">
-        <span class="action-icon">⌗</span><span><strong>Scanner un QR code</strong><small>Rejoindre une file en quelques secondes</small></span><b>→</b>
+        <span class="action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v6h-6v-2"/></svg></span><span><strong>Scanner un QR code</strong><small>Rejoindre une file en quelques secondes</small></span><b>→</b>
       </button>
       <button class="action-card" data-action="establishment">
-        <span class="action-icon">⌂</span><span><strong>Créer un établissement</strong><small>Configurer un espace de service</small></span><b>→</b>
+        <span class="action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20h18M5 20V8l7-4 7 4v12M9 20v-6h6v6M9 9h.01M15 9h.01"/></svg></span><span><strong>Créer un établissement</strong><small>Configurer un espace de service</small></span><b>→</b>
       </button>
       <button class="action-card" data-action="create-account">
-        <span class="action-icon">＋</span><span><strong>Créer un compte personnel</strong><small>Gérer votre propre file d’attente</small></span><b>→</b>
+        <span class="action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 20v-1.5a4.5 4.5 0 0 0-4.5-4.5h-3A4.5 4.5 0 0 0 4 18.5V20M10 10a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM19 8v6M16 11h6"/></svg></span><span><strong>Créer un compte personnel</strong><small>Gérer votre propre file d’attente</small></span><b>→</b>
       </button>
       <button class="action-card" data-action="track">
-        <span class="action-icon">◎</span><span><strong>Suivi</strong><small>Retrouver votre ticket et votre position</small></span><b>→</b>
+        <span class="action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16 16 4 4M11 7v4l2.5 1.5"/></svg></span><span><strong>Suivi</strong><small>Retrouver votre ticket et votre position</small></span><b>→</b>
       </button>
       <button class="action-card" data-action="kiosk">
-        <span class="action-icon">▣</span><span><strong>Se connecter à un appareil</strong><small>Inscrire un visiteur depuis une borne</small></span><b>→</b>
+        <span class="action-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6M9 11h6M10 17h4"/></svg></span><span><strong>Se connecter à un appareil</strong><small>Inscrire un visiteur depuis une borne</small></span><b>→</b>
       </button>
     </section>
     <section class="trust-strip"><span>Une file unique, synchronisée</span><span>Numéros en temps réel</span><span>Accessible sur tous vos appareils</span></section>
@@ -170,7 +170,7 @@ function scanner() {
       <h1>Scannez le QR code du service.</h1>
       <p class="muted">Votre profil&nbsp;: <strong>${escapeHtml(fullName(state.identity))}</strong></p>
       <div class="camera-frame"><video id="camera" playsinline muted></video><span id="camera-hint">La caméra s’affichera ici.</span></div>
-      <button class="button button-outline full-width" type="button" data-action="start-camera">⌗ Activer la caméra</button>
+      <button class="button button-outline full-width" type="button" data-action="start-camera"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v6h-6v-2"/></svg>Activer la caméra</button>
       <div class="or-divider"><span>ou saisir le code du service</span></div>
       <form data-form="join-code" class="inline-form">
         <input name="queueId" placeholder="Identifiant du service" aria-label="Identifiant du service" required>
@@ -242,7 +242,7 @@ function kioskScreen(session, ticket = null) {
           ? '<div class="notice notice-warm">Les inscriptions sont fermées pour cette journée.</div>'
         : ticket
         ? `<div class="kiosk-receipt"><span>VOTRE NUMÉRO</span><strong>${escapeHtml(ticket.number)}</strong><small>${escapeHtml(ticket.name)}</small></div><p class="muted">Votre numéro a été transmis au service.</p><button class="button button-dark full-width" data-action="kiosk-next">Prendre un autre numéro</button>`
-        : `<p class="muted">Le prochain numéro disponible est</p><div class="kiosk-next-number" id="kiosk-next-number">${escapeHtml(session.nextNumber)}</div><form data-form="kiosk-visitor" class="form-stack"><label>Votre nom complet<input name="name" required minlength="2" maxlength="120" autocomplete="name" placeholder="Nom et prénom"></label><div class="kiosk-form-actions"><button class="button button-outline" type="button" data-action="speak-name">🎙 Dire mon nom</button><button class="button button-dark" type="submit">Prendre mon numéro <span>→</span></button></div></form><p class="form-note">Votre nom et votre numéro seront transmis au professionnel.</p>`}
+        : `<p class="muted">Le prochain numéro disponible est</p><div class="kiosk-next-number" id="kiosk-next-number">${escapeHtml(session.nextNumber)}</div><form data-form="kiosk-visitor" class="form-stack"><label>Votre nom complet<input name="name" required minlength="2" maxlength="120" autocomplete="name" placeholder="Nom et prénom"></label><div class="kiosk-form-actions"><button class="button button-outline" type="button" data-action="speak-name"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v12M8 6v5a4 4 0 0 0 8 0V6M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/></svg>Dire mon nom</button><button class="button button-dark" type="submit">Prendre mon numéro <span>→</span></button></div></form><p class="form-note">Votre nom et votre numéro seront transmis au professionnel.</p>`}
     </section>
   `;
 }
@@ -604,7 +604,7 @@ function ownerDashboard(queue) {
           ${current ? `
             <div class="current-visitor"><span class="current-label">NUMÉRO</span><strong>${String(current.number).padStart(3, "0")}</strong><h3>${escapeHtml(current.name)}</h3><span class="current-meta">${current.calledAt ? `Dernier appel à ${formatTime(current.calledAt)}` : "En attente d’appel"}</span></div>
             <div class="current-actions">
-              <button class="button button-outline" data-action="ticket-action" data-ticket="${escapeHtml(current.id)}" data-kind="call">🔊 Appeler</button>
+              <button class="button button-outline" data-action="ticket-action" data-ticket="${escapeHtml(current.id)}" data-kind="call"><svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4zM15 9a4 4 0 0 1 0 6M18 6a8 8 0 0 1 0 12"/></svg>Appeler</button>
               <button class="button button-dark" data-action="ticket-action" data-ticket="${escapeHtml(current.id)}" data-kind="served">Suivant <span>→</span></button>
               <button class="button button-quiet" data-action="ticket-action" data-ticket="${escapeHtml(current.id)}" data-kind="defer">Rappeler plus tard</button>
               <button class="button button-quiet danger-text" data-action="ticket-action" data-ticket="${escapeHtml(current.id)}" data-kind="cancel">Annuler</button>
