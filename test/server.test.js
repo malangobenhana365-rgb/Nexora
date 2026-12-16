@@ -42,7 +42,17 @@ after(async () => {
 test("the browser application and local assets are served by the same server", async () => {
   const page = await fetch(`${baseUrl}/`);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /NEXORA/);
+  const pageHtml = await page.text();
+  assert.match(pageHtml, /NEXORA/);
+  assert.match(pageHtml, /rel="icon" type="image\/png" href="\/nexora-q-logo\.png"/);
+  assert.match(pageHtml, /class="brand-logo" src="\/nexora-q-logo\.png"/);
+
+  const adminPage = await fetch(`${baseUrl}/admin`);
+  assert.equal(adminPage.status, 200);
+  const adminHtml = await adminPage.text();
+  assert.match(adminHtml, /class="admin-brand"[^>]*><img src="\/nexora-q-logo\.png"/);
+  assert.match(adminHtml, /id="password"/);
+  assert.match(adminHtml, /id="recovery-code"/);
 
   const script = await fetch(`${baseUrl}/app.js`);
   assert.equal(script.status, 200);
@@ -50,6 +60,8 @@ test("the browser application and local assets are served by the same server", a
   assert.match(appScript, /join-queue/);
   assert.match(appScript, /nexora_ticket_ids/);
   assert.match(appScript, /ln-CD/);
+  assert.match(appScript, /maintenir le logo 10 secondes/);
+  assert.match(appScript, /}, 10_000\)/);
 
   const stylesheet = await fetch(`${baseUrl}/styl.css`);
   assert.equal(stylesheet.status, 200);
