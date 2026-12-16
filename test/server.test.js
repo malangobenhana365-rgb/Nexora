@@ -62,6 +62,9 @@ test("the browser application and local assets are served by the same server", a
   assert.match(appScript, /ln-CD/);
   assert.match(appScript, /maintenir le logo 10 secondes/);
   assert.match(appScript, /}, 10_000\)/);
+  assert.match(appScript, /document\.addEventListener\("click", suppressLogoAction, true\)/);
+  assert.match(appScript, /document\.addEventListener\("contextmenu", suppressLogoAction, true\)/);
+  assert.match(appScript, /document\.addEventListener\("dragstart", suppressLogoAction, true\)/);
 
   const stylesheet = await fetch(`${baseUrl}/styl.css`);
   assert.equal(stylesheet.status, 200);

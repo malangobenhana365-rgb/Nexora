@@ -1410,32 +1410,35 @@ document.addEventListener("submit", async (event) => {
 // Toute interruption avant le terme annule le compteur et impose de recommencer.
 (() => {
   let holdTimer = null;
-  let adminEntryOpened = false;
+  const logoFrom = (target) => target instanceof Element
+    ? target.closest(".brand-logo, .nexora-logo-mark img")
+    : null;
+  const suppressLogoAction = (event) => {
+    if (!logoFrom(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
   const cancelHold = () => {
     if (holdTimer) clearTimeout(holdTimer);
     holdTimer = null;
   };
   document.addEventListener("pointerdown", (event) => {
-    const logo = event.target.closest(".brand-logo, .nexora-logo-mark img");
-    if (!logo || event.button > 0) return;
+    if (!logoFrom(event.target)) return;
+    suppressLogoAction(event);
+    if (!event.isPrimary || event.button !== 0) return;
     cancelHold();
-    adminEntryOpened = false;
     holdTimer = setTimeout(() => {
-      adminEntryOpened = true;
       location.assign("/admin");
     }, 10_000);
-  });
+  }, true);
   document.addEventListener("pointerup", cancelHold);
   document.addEventListener("pointercancel", cancelHold);
   document.addEventListener("pointerleave", (event) => {
     if (event.target?.matches?.(".brand-logo, .nexora-logo-mark img")) cancelHold();
   }, true);
-  document.addEventListener("click", (event) => {
-    if (!adminEntryOpened) return;
-    event.preventDefault();
-    event.stopPropagation();
-    adminEntryOpened = false;
-  }, true);
+  document.addEventListener("click", suppressLogoAction, true);
+  document.addEventListener("contextmenu", suppressLogoAction, true);
+  document.addEventListener("dragstart", suppressLogoAction, true);
 })();
 
 home();
