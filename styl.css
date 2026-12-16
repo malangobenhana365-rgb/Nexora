@@ -53,7 +53,7 @@ a { color: inherit; text-decoration: none; }
 .brand-mark { display: grid; width: 34px; height: 34px; place-items: center; border-radius: 11px 11px 11px 4px; background: var(--green); color: white; font: 800 16px Manrope, sans-serif; letter-spacing: 0; }
 .menu-button { width: 42px; height: 42px; display: grid; place-content: center; gap: 5px; border: 1px solid var(--line); border-radius: 50%; background: white; }
 .menu-button span { display: block; width: 15px; height: 1.5px; background: var(--ink); }
-.menu { position: absolute; top: 66px; right: 34px; width: 238px; padding: 9px; border: 1px solid var(--line); border-radius: 15px; background: white; box-shadow: 0 16px 42px #19231b1c; }
+.menu { position: absolute; top: 66px; right: auto; left: 34px; width: 238px; padding: 9px; border: 1px solid var(--line); border-radius: 15px; background: white; box-shadow: 0 16px 42px #19231b1c; }
 .menu button, .menu a { width: 100%; display: block; padding: 12px 11px; border: 0; border-radius: 9px; background: transparent; text-align: left; color: var(--ink); font-size: 13px; }
 .menu button:hover, .menu a:hover { background: var(--canvas); }
 
@@ -263,7 +263,7 @@ footer span { padding: 0 5px; color: #b8c2bb; }
 
 @media (max-width: 760px) {
   .topbar { height: 66px; padding: 0 20px; }
-  .menu { right: 20px; }
+  .menu { right: auto; left: 20px; }
   .app-shell { width: min(100% - 32px, 620px); padding-top: 13px; }
   .hero { min-height: 265px; padding: 34px 7%; }
   .hero-copy { width: 75%; }
@@ -674,7 +674,7 @@ footer { color: #7185a4; }
 .settings-group h2 { margin: 0; color: var(--navy); font-size: 16px; }
 .settings-group .muted { margin: 0; font-size: 13px; line-height: 1.6; }
 .menu { z-index: 20; }
-@media (max-width: 560px) { .menu { right: 16px; width: min(260px, calc(100vw - 32px)); } }
+@media (max-width: 560px) { .menu { right: auto; left: 16px; width: min(260px, calc(100vw - 32px)); } }
 
 
 /* NEXORA Q 1.13.0 — identité autonome et interface premium */
@@ -892,5 +892,6 @@ footer { color: #5b4a10; }
   .nexora-logo-mark { width: min(240px,70vw); }
 }
 
-/* Le logo accepte une pression longue sans sélection ni menu contextuel. */
+/* Le logo ne se sélectionne ni ne se glisse par erreur. */
 .brand-logo, .nexora-logo-mark img { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-user-drag: none; }
+.menu-button { touch-action: manipulation; -webkit-touch-callout: none; }

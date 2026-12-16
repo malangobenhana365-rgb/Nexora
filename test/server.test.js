@@ -53,6 +53,8 @@ test("the browser application and local assets are served by the same server", a
   assert.match(adminHtml, /class="admin-brand"[^>]*><img src="\/nexora-q-logo\.png"/);
   assert.match(adminHtml, /id="password"/);
   assert.match(adminHtml, /id="recovery-code"/);
+  assert.match(pageHtml, /<button class="menu-button"[^>]*data-action="toggle-menu"/);
+  assert.ok(pageHtml.indexOf('class="menu-button"') < pageHtml.indexOf('class="brand"'));
 
   const script = await fetch(`${baseUrl}/app.js`);
   assert.equal(script.status, 200);
@@ -60,11 +62,11 @@ test("the browser application and local assets are served by the same server", a
   assert.match(appScript, /join-queue/);
   assert.match(appScript, /nexora_ticket_ids/);
   assert.match(appScript, /ln-CD/);
-  assert.match(appScript, /maintenir le logo 10 secondes/);
+  assert.match(appScript, /maintenir le bouton menu 10 secondes/);
   assert.match(appScript, /}, 10_000\)/);
-  assert.match(appScript, /document\.addEventListener\("click", suppressLogoAction, true\)/);
-  assert.match(appScript, /document\.addEventListener\("contextmenu", suppressLogoAction, true\)/);
-  assert.match(appScript, /document\.addEventListener\("dragstart", suppressLogoAction, true\)/);
+  assert.match(appScript, /target\.closest\("\.menu-button"\)/);
+  assert.match(appScript, /document\.addEventListener\("contextmenu", suppressMenuButtonAction, true\)/);
+  assert.match(appScript, /document\.addEventListener\("dragstart", suppressMenuButtonAction, true\)/);
 
   const stylesheet = await fetch(`${baseUrl}/styl.css`);
   assert.equal(stylesheet.status, 200);

@@ -1406,15 +1406,16 @@ document.addEventListener("submit", async (event) => {
   }
 });
 
-// Accès discret à l'administration : maintenir le logo 10 secondes.
+// Accès discret à l'administration : maintenir le bouton menu 10 secondes.
 // Toute interruption avant le terme annule le compteur et impose de recommencer.
 (() => {
   let holdTimer = null;
-  const logoFrom = (target) => target instanceof Element
-    ? target.closest(".brand-logo, .nexora-logo-mark img")
+  let adminEntryOpened = false;
+  const menuButtonFrom = (target) => target instanceof Element
+    ? target.closest(".menu-button")
     : null;
-  const suppressLogoAction = (event) => {
-    if (!logoFrom(event.target)) return;
+  const suppressMenuButtonAction = (event) => {
+    if (!menuButtonFrom(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
   };
@@ -1423,22 +1424,27 @@ document.addEventListener("submit", async (event) => {
     holdTimer = null;
   };
   document.addEventListener("pointerdown", (event) => {
-    if (!logoFrom(event.target)) return;
-    suppressLogoAction(event);
+    if (!menuButtonFrom(event.target)) return;
     if (!event.isPrimary || event.button !== 0) return;
     cancelHold();
+    adminEntryOpened = false;
     holdTimer = setTimeout(() => {
+      adminEntryOpened = true;
       location.assign("/admin");
     }, 10_000);
   }, true);
   document.addEventListener("pointerup", cancelHold);
   document.addEventListener("pointercancel", cancelHold);
   document.addEventListener("pointerleave", (event) => {
-    if (event.target?.matches?.(".brand-logo, .nexora-logo-mark img")) cancelHold();
+    if (event.target?.matches?.(".menu-button")) cancelHold();
   }, true);
-  document.addEventListener("click", suppressLogoAction, true);
-  document.addEventListener("contextmenu", suppressLogoAction, true);
-  document.addEventListener("dragstart", suppressLogoAction, true);
+  document.addEventListener("click", (event) => {
+    if (!adminEntryOpened || !menuButtonFrom(event.target)) return;
+    suppressMenuButtonAction(event);
+    adminEntryOpened = false;
+  }, true);
+  document.addEventListener("contextmenu", suppressMenuButtonAction, true);
+  document.addEventListener("dragstart", suppressMenuButtonAction, true);
 })();
 
 home();
