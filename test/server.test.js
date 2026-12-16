@@ -60,6 +60,7 @@ test("the browser application and local assets are served by the same server", a
   assert.equal(script.status, 200);
   const appScript = await script.text();
   assert.match(appScript, /join-queue/);
+  assert.match(appScript, /<button class="queue-entry-card" type="button" data-action="staff-login">\s*<span class="queue-entry-icon" aria-hidden="true">⇄<\/span>\s*<span class="queue-entry-copy"><strong>Connecter un établissement<\/strong><small>Accéder à l’espace d’un agent<\/small><\/span>/);
   assert.match(appScript, /nexora_ticket_ids/);
   assert.match(appScript, /ln-CD/);
   assert.match(appScript, /maintenir le bouton menu 10 secondes/);
@@ -114,11 +115,12 @@ test("central queue lifecycle is persistent, private, and numbered across visito
     body: JSON.stringify({}),
   });
   assert.equal(deviceCode.response.status, 200);
-  assert.match(deviceCode.body.code, /^[2-9A-HJ-NP-Z]{8}$/);
+  assert.match(deviceCode.body.code, /^[2-9A-HJ-NP-Z]{6}$/);
 
+  const invalidCode = `${deviceCode.body.code[0] === "2" ? "3" : "2"}${deviceCode.body.code.slice(1)}`;
   const invalidDevice = await request("/api/device-sessions", {
     method: "POST",
-    body: JSON.stringify({ code: "23456789" }),
+    body: JSON.stringify({ code: invalidCode }),
   });
   assert.equal(invalidDevice.response.status, 404);
 
@@ -133,7 +135,7 @@ test("central queue lifecycle is persistent, private, and numbered across visito
   const [first, second] = await Promise.all([
     request(`/api/queues/${queueId}/visitors`, {
       method: "POST",
-      body: JSON.stringify({ name: "Amina K.", source: "qr" }),
+      body: JSON.stringify({ name: "Amina K.", source: "qr", visitorId: "visitor-test-0001" }),
     }),
     request(`/api/queues/${queueId}/visitors`, {
       method: "POST",
@@ -151,7 +153,7 @@ test("central queue lifecycle is persistent, private, and numbered across visito
   assert.equal(current.body.days[0].deviceSessions, undefined);
   const atCapacity = await request(`/api/queues/${queueId}/visitors`, {
     method: "POST",
-    body: JSON.stringify({ name: "Dépassement de capacité" }),
+    body: JSON.stringify({ name: "Dépassement de capacité", visitorId: "visitor-test-0002" }),
   });
   assert.equal(atCapacity.response.status, 409);
 
@@ -230,11 +232,12 @@ test("central queue lifecycle is persistent, private, and numbered across visito
   assert.equal(closed.body.pendingTransfers, 1);
 
   const disconnectedDevice = await request(`/api/device-sessions/${deviceToken}`);
-  assert.equal(disconnectedDevice.response.status, 410);
+  assert.equal(disconnectedDevice.response.status, 200);
+  assert.equal(disconnectedDevice.body.closed, true);
 
   const rejectedJoin = await request(`/api/queues/${queueId}/visitors`, {
     method: "POST",
-    body: JSON.stringify({ name: "Chloé T.", source: "qr" }),
+    body: JSON.stringify({ name: "Chloé T.", source: "qr", visitorId: "visitor-test-0003" }),
   });
   assert.equal(rejectedJoin.response.status, 409);
 
@@ -272,7 +275,7 @@ test("central queue lifecycle is persistent, private, and numbered across visito
 
   const assignedAfterTransfer = await request(`/api/queues/${queueId}/visitors`, {
     method: "POST",
-    body: JSON.stringify({ name: "Chloé T.", source: "qr" }),
+    body: JSON.stringify({ name: "Chloé T.", source: "qr", visitorId: "visitor-test-0004" }),
   });
   assert.equal(assignedAfterTransfer.body.number, "002");
 

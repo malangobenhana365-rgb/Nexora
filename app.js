@@ -186,9 +186,9 @@ function queueBranchHome() {
       <div class="hero-status"><i></i> PLATEFORME DE GESTION CENTRALISÉE</div>
     </section>
     <section class="queue-entry-actions" aria-label="Accès NEXORA Q">
-      <button class="queue-entry-card" type="button" data-action="establishment-login">
+      <button class="queue-entry-card" type="button" data-action="staff-login">
         <span class="queue-entry-icon" aria-hidden="true">⇄</span>
-        <span class="queue-entry-copy"><strong>Connecter un établissement</strong><small>Accéder à un établissement existant</small></span>
+        <span class="queue-entry-copy"><strong>Connecter un établissement</strong><small>Accéder à l’espace d’un agent</small></span>
         <span class="branch-arrow" aria-hidden="true">↗</span>
       </button>
       <button class="queue-entry-card" type="button" data-action="kiosk">
