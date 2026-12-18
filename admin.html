@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f4c928">
+  <link rel="icon" type="image/png" href="/nexora-q-logo.png">
+  <title>NEXORA Q — Administration</title>
+  <link rel="stylesheet" href="/admin.css">
+</head>
+<body>
+  <header><a class="admin-brand" href="/" aria-label="NEXORA Q, accueil"><img src="/nexora-q-logo.png" alt=""><span>NEXORA <b>Q</b></span></a><span>ADMINISTRATION CENTRALE</span></header>
+  <main>
+    <section id="login" class="panel">
+      <p class="eyebrow">ESPACE SÉCURISÉ</p>
+      <h1 id="login-title">Administration</h1>
+      <p id="login-description">Accès réservé à l’administrateur.</p>
+      <form id="login-form">
+        <label id="password-label" for="password">Mot de passe administrateur</label>
+        <input id="password" type="password" autocomplete="current-password" placeholder="Mot de passe administrateur" required>
+        <button id="login-button">Se connecter</button>
+      </form>
+      <p id="error" class="error" role="alert"></p>
+    </section>
+    <section id="dashboard" hidden>
+      <div class="heading"><div><p class="eyebrow">VUE GLOBALE</p><h1>Tableau de bord</h1><p>Activité et statistiques de toutes les structures NEXORA Q.</p></div><div><button id="refresh">Actualiser</button> <button id="logout" class="secondary">Déconnexion</button></div></div>
+      <div id="cards" class="cards"></div>
+      <section class="panel"><h2>Établissements enregistrés</h2><p>Cliquez sur une structure pour consulter ses statistiques détaillées.</p><div class="table-wrap"><table><thead><tr><th>Établissement</th><th>Agents</th><th>Visiteurs accueillis</th><th>Servis</th><th>En attente</th></tr></thead><tbody id="orgs"></tbody></table></div></section>
+      <section id="details" class="panel" hidden></section>
+    </section>
+  </main>
+  <script src="/admin.js" defer></script>
+</body>
+</html>

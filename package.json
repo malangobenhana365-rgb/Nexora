@@ -1,0 +1,20 @@
+{
+  "name": "nexora",
+  "version": "1.24.0",
+  "private": true,
+  "description": "NEXORA Q — plateforme autonome de gestion professionnelle des files d’attente",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "NODE_ENV=test NEXORA_TEST_MEMORY_STORE=true node --test test/*.test.js",
+    "test:e2e": "node scripts/e2e-browser.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4",
+    "pg": "^8.16.3",
+    "qr-scanner": "^1.4.2"
+  }
+}
