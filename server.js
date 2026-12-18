@@ -6,7 +6,6 @@ const { URL } = require("node:url");
 let QRCode = null;
 try { QRCode = require("qrcode"); } catch { /* install with npm install before using QR generation */ }
 const { ensureDatabaseReady, beginStoreTransaction, readStore, writeStore, flushStore, abortStoreTransaction, runWithRequestContext, subscribeToStoreChanges, changeAffects, checkDatabase, closeDatabase } = require("./db");
-const { sendAdminRecoveryEmail } = require("./mailer");
 
 const APP_VERSION = require("./package.json").version;
 const publicDirectory = __dirname;
@@ -16,7 +15,6 @@ const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const LOGIN_MAX_ATTEMPTS = 12;
 
 const ADMIN_MAX_FAILURES = 5;
-const ADMIN_RECOVERY_TTL_MS = 15 * 60 * 1000;
 
 function adminSecurity(store) {
   store.adminSecurity ||= {
@@ -24,8 +22,8 @@ function adminSecurity(store) {
     normalBlocked: false,
     backupFailures: 0,
     backupBlocked: false,
-    recovery: null,
   };
+  delete store.adminSecurity.recovery;
   return store.adminSecurity;
 }
 
@@ -35,47 +33,11 @@ function constantTimeSecretMatch(supplied, configured) {
   return a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
 }
 
-function hashRecoveryCode(code) {
-  return crypto.createHmac("sha256", String(process.env.ADMIN_BACKUP_PASSWORD || ""))
-    .update(String(code)).digest("hex");
-}
-
 function adminConfigReady() {
   const primary = String(process.env.ADMIN_PASSWORD || "");
   const backup = String(process.env.ADMIN_BACKUP_PASSWORD || "");
   if (primary.length < 12 || backup.length < 12 || primary === backup) return false;
   return true;
-}
-
-function adminRecoveryStatus(security) {
-  const recovery = security.recovery;
-  return {
-    normalBlocked: Boolean(security.normalBlocked),
-    backupBlocked: Boolean(security.backupBlocked),
-    recoveryExpiresAt: recovery?.expiresAt || null,
-    recoveryAvailable: Boolean(recovery && recovery.expiresAt > Date.now()),
-  };
-}
-
-async function issueAdminRecovery(store, security) {
-  const now = Date.now();
-  if (security.recovery && security.recovery.expiresAt > now) return false;
-  const code = String(crypto.randomInt(10_000_000, 100_000_000));
-  security.recovery = {
-    codeHash: hashRecoveryCode(code),
-    createdAt: now,
-    expiresAt: now + ADMIN_RECOVERY_TTL_MS,
-    usedAt: null,
-  };
-  writeStore(store);
-  try {
-    await sendAdminRecoveryEmail(code);
-    return true;
-  } catch (error) {
-    // Ne jamais journaliser le code ni le contenu du message.
-    console.error("Échec de l'envoi du courriel de récupération administrateur :", error.message);
-    return false;
-  }
 }
 
 function createAdminSession(response, request) {
@@ -732,7 +694,11 @@ async function handleRequest(request, response) {
       if (request.method === "GET" && pathname === "/api/admin/status") {
         const store = readStore();
         const security = adminSecurity(store);
-        return json(response, 200, { configured: adminConfigReady(), ...adminRecoveryStatus(security) });
+        return json(response, 200, {
+          configured: adminConfigReady(),
+          normalBlocked: Boolean(security.normalBlocked),
+          backupBlocked: Boolean(security.backupBlocked),
+        });
       }
 
       if (request.method === "POST" && pathname === "/api/admin/login") {
@@ -745,11 +711,7 @@ async function handleRequest(request, response) {
         const security = adminSecurity(store);
 
         if (security.backupBlocked) {
-          if (!security.recovery || security.recovery.expiresAt <= Date.now()) {
-            await issueAdminRecovery(store, security);
-          }
-          writeStore(store);
-          throw new HttpError(423, "Accès complètement bloqué. Consultez votre Gmail pour le code de récupération.");
+          throw new HttpError(423, "Accès complètement bloqué. La récupération par email est désactivée. Contactez l’administrateur technique pour rétablir l’accès.");
         }
 
         if (mode === "normal") {
@@ -773,11 +735,9 @@ async function handleRequest(request, response) {
           security.backupFailures += 1;
           if (security.backupFailures > ADMIN_MAX_FAILURES) {
             security.backupBlocked = true;
-            await issueAdminRecovery(store, security);
-          } else {
-            writeStore(store);
           }
-          if (security.backupBlocked) throw new HttpError(423, "Accès complètement bloqué. Un code de récupération a été envoyé à votre adresse Gmail si la messagerie est configurée.");
+          writeStore(store);
+          if (security.backupBlocked) throw new HttpError(423, "Accès complètement bloqué. La récupération par email est désactivée. Contactez l’administrateur technique pour rétablir l’accès.");
           throw new HttpError(401, `Clé de secours incorrecte. Tentative ${security.backupFailures} sur 5.`);
         }
 
@@ -785,46 +745,8 @@ async function handleRequest(request, response) {
         security.normalBlocked = false;
         security.backupFailures = 0;
         security.backupBlocked = false;
-        security.recovery = null;
         writeStore(store);
         clearLoginLimit(request, "admin-login");
-        createAdminSession(response, request);
-        return json(response, 200, { ok: true, stage: "authenticated" });
-      }
-
-      if (request.method === "POST" && pathname === "/api/admin/recovery/request") {
-        enforceLoginLimit(request, "admin-recovery-request");
-        const store = readStore();
-        const security = adminSecurity(store);
-        if (!security.backupBlocked) throw new HttpError(409, "La récupération n'est pas nécessaire.");
-        if (security.recovery && security.recovery.expiresAt > Date.now()) {
-          return json(response, 200, { ok: true, sent: false, expiresAt: security.recovery.expiresAt, message: "Un code est déjà actif. Aucun second email n'a été envoyé." });
-        }
-        const sent = await issueAdminRecovery(store, security);
-        return json(response, 200, { ok: true, sent, expiresAt: security.recovery?.expiresAt || null, message: sent ? "Un nouveau code a été envoyé à votre Gmail." : "Envoi impossible. Vérifiez la configuration SMTP dans Render." });
-      }
-
-      if (request.method === "POST" && pathname === "/api/admin/recovery/verify") {
-        enforceLoginLimit(request, "admin-recovery");
-        const body = await readBody(request);
-        const supplied = String(body.code || "").trim();
-        if (!/^\d{8}$/.test(supplied)) throw new HttpError(400, "Saisissez le code à huit chiffres reçu par Gmail.");
-        const store = readStore();
-        const security = adminSecurity(store);
-        const recovery = security.recovery;
-        const suppliedHash = Buffer.from(hashRecoveryCode(supplied), "hex");
-        const expectedHash = recovery?.codeHash ? Buffer.from(recovery.codeHash, "hex") : Buffer.alloc(32);
-        const matches = expectedHash.length === suppliedHash.length && crypto.timingSafeEqual(expectedHash, suppliedHash);
-        if (!security.backupBlocked || !recovery || recovery.usedAt || recovery.expiresAt <= Date.now() || !matches) {
-          throw new HttpError(401, "Code incorrect, déjà utilisé ou expiré.");
-        }
-        security.normalFailures = 0;
-        security.normalBlocked = false;
-        security.backupFailures = 0;
-        security.backupBlocked = false;
-        security.recovery = { ...recovery, codeHash: null, usedAt: Date.now(), expiresAt: Date.now() };
-        writeStore(store);
-        clearLoginLimit(request, "admin-recovery");
         createAdminSession(response, request);
         return json(response, 200, { ok: true, stage: "authenticated" });
       }

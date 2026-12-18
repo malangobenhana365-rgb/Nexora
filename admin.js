@@ -18,18 +18,17 @@ async function api(url, options = {}) {
 function showError(message) { errorBox.textContent = message || ""; }
 function setStage(stage) {
   login.hidden = false;
-  $("#recovery-form").hidden = stage !== "recovery";
-  $("#login-form").hidden = stage === "recovery";
+  $("#login-form").hidden = stage === "locked";
   if (stage === "backup") {
     loginMode = "backup";
     $("#login-title").textContent = "Déverrouillage administrateur";
     $("#login-description").textContent = "Le mot de passe normal est bloqué. Saisissez votre clé de secours.";
     $("#password-label").textContent = "Mot de passe de secours";
     $("#password").placeholder = "Clé de secours";
-  } else if (stage === "recovery") {
-    loginMode = "recovery";
-    $("#login-title").textContent = "Récupération administrateur";
-    $("#login-description").textContent = "Saisissez le code à huit chiffres envoyé à votre adresse Gmail.";
+  } else if (stage === "locked") {
+    loginMode = "normal";
+    $("#login-title").textContent = "Accès bloqué";
+    $("#login-description").textContent = "La récupération par email est désactivée. Contactez l’administrateur technique pour rétablir l’accès.";
   } else {
     loginMode = "normal";
     $("#login-title").textContent = "Administration";
@@ -78,12 +77,7 @@ async function initialize() {
       setStage("normal");
       showError("L'administration n'est pas configurée dans les variables Render.");
     } else if (status.backupBlocked) {
-      setStage("recovery");
-      if (status.recoveryAvailable) showError("Un code a été envoyé à votre Gmail. Vérifiez votre boîte de réception.");
-      else {
-        const result = await api("/api/admin/recovery/request", { method: "POST", body: "{}" });
-        showError(result.message);
-      }
+      setStage("locked");
     } else if (status.normalBlocked) {
       setStage("backup");
       showError("Le mot de passe normal est bloqué. Utilisez la clé de secours.");
@@ -107,27 +101,8 @@ $("#login-form").addEventListener("submit", async (event) => {
   } catch (error) {
     showError(error.message);
     if (/clé de secours|mot de passe normal bloqué/i.test(error.message)) setStage("backup");
-    if (/accès complètement bloqué/i.test(error.message)) setStage("recovery");
+    if (/accès complètement bloqué/i.test(error.message)) setStage("locked");
   }
-});
-
-$("#request-new-code").addEventListener("click", async () => {
-  showError("");
-  try {
-    const result = await api("/api/admin/recovery/request", { method: "POST", body: "{}" });
-    showError(result.message);
-  } catch (error) { showError(error.message); }
-});
-
-$("#recovery-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  showError("");
-  try {
-    await api("/api/admin/recovery/verify", { method: "POST", body: JSON.stringify({ code: $("#recovery-code").value }) });
-    login.hidden = true;
-    dashboard.hidden = false;
-    await load();
-  } catch (error) { showError(error.message); }
 });
 
 $("#refresh").addEventListener("click", () => load().catch((error) => showError(error.message)));

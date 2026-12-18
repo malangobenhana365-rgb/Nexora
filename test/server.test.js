@@ -52,7 +52,9 @@ test("the browser application and local assets are served by the same server", a
   const adminHtml = await adminPage.text();
   assert.match(adminHtml, /class="admin-brand"[^>]*><img src="\/nexora-q-logo\.png"/);
   assert.match(adminHtml, /id="password"/);
-  assert.match(adminHtml, /id="recovery-code"/);
+  assert.doesNotMatch(adminHtml, /recovery-code|request-new-code|Gmail/);
+  const adminScript = await (await fetch(`${baseUrl}/admin.js`)).text();
+  assert.doesNotMatch(adminScript, /api\/admin\/recovery|recovery-form|recovery-code/);
   assert.match(pageHtml, /<button class="menu-button"[^>]*data-action="toggle-menu"/);
   assert.ok(pageHtml.indexOf('class="menu-button"') < pageHtml.indexOf('class="brand"'));
 
@@ -71,6 +73,23 @@ test("the browser application and local assets are served by the same server", a
 
   const stylesheet = await fetch(`${baseUrl}/styl.css`);
   assert.equal(stylesheet.status, 200);
+});
+
+test("admin email recovery endpoints are unavailable", async () => {
+  const status = await request("/api/admin/status");
+  assert.equal(status.response.status, 200);
+  assert.equal("recoveryAvailable" in status.body, false);
+
+  const recoveryRequest = await request("/api/admin/recovery/request", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  assert.equal(recoveryRequest.response.status, 404);
+  const recoveryVerify = await request("/api/admin/recovery/verify", {
+    method: "POST",
+    body: JSON.stringify({ code: "12345678" }),
+  });
+  assert.equal(recoveryVerify.response.status, 404);
 });
 
 test("central queue lifecycle is persistent, private, and numbered across visitor sources", async () => {
