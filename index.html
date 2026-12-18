@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#F4C928">
+    <meta name="description" content="NEXORA Q — gestion professionnelle des files d’attente par Tower Sky Digital.">
+    <link rel="icon" type="image/png" href="/nexora-q-logo.png">
+    <title>NEXORA Q — Gestion intelligente des files</title>
+    <link rel="stylesheet" href="/styl.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <button class="menu-button" type="button" aria-label="Ouvrir le menu" aria-expanded="false" data-action="toggle-menu">
+        <span></span><span></span><span></span>
+      </button>
+      <a class="brand" href="/" data-action="home" aria-label="NEXORA Q, accueil">
+        <img class="brand-logo" src="/nexora-q-logo.png" alt="Logo NEXORA Q" draggable="false">
+        <span>NEXORA <b>Q</b></span>
+      </a>
+      <nav class="menu hidden" id="site-menu" aria-label="Menu principal">
+        <button type="button" data-action="global-settings">Paramètres</button>
+        <button type="button" data-action="home">Accueil NEXORA Q</button>
+        <button type="button" data-action="identity">Identité du visiteur</button>
+        <button type="button" data-action="about">À propos</button>
+        <button type="button" data-action="privacy">Confidentialité</button>
+        <button type="button" data-action="switch-account">Changer de compte / Déconnexion</button>
+      </nav>
+    </header>
+    <main id="app" class="app-shell" aria-live="polite"></main>
+    <div id="toast" class="toast hidden" role="status"></div>
+    <footer>© 2026 Tower Sky Digital <span>·</span> NEXORA Q</footer>
+    <script src="/vendor/qr-scanner.umd.min.js" defer></script>
+    <script src="/app.js" defer></script>
+  </body>
+</html>
